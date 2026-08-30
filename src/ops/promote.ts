@@ -10,6 +10,7 @@ import { NsError } from '../model/types';
 import { basename, dirname, extname, joinPath, normalizePath, stem } from '../util/paths';
 import { ulid } from '../util/ulid';
 import { ensureFolder, exists, getFile, getFolder, indexPathOf, type OpsContext } from './context';
+import { trashItems } from './trash';
 
 /**
  * Лист становится контейнером: `A/B/Тема 2.md` → `A/B/Тема 2/_index.md`.
@@ -45,6 +46,7 @@ export async function promote(ctx: OpsContext, node: HNode): Promise<HNode> {
       if (folderCreated && !exists(ctx.app, indexPath)) {
         const created = ctx.app.vault.getFolderByPath(folder);
         if (created && created.children.length === 0) {
+          // Не trashFile: папка пуста и создана нами же строкой выше.
           await ctx.app.vault.delete(created, true).catch(() => undefined);
         }
       }
@@ -68,8 +70,10 @@ export async function promote(ctx: OpsContext, node: HNode): Promise<HNode> {
 export async function demote(ctx: OpsContext, node: HNode): Promise<HNode> {
   if (!node.folderPath) return node;
   const folder = getFolder(ctx.app, node.folderPath);
-  const indexName = ctx.settings.indexFileName;
-  const leftovers = folder.children.filter((c) => basename(c.path) !== indexName);
+  // «Пусто» — это «нет никого, кроме самого файла-узла». Сравниваем с путём
+  // узла, а не с настройкой имени: при соглашении «файл по папке» контейнер
+  // называется не `_index.md`, и сравнение по имени всегда давало «не пусто».
+  const leftovers = folder.children.filter((c) => normalizePath(c.path) !== node.path);
   if (leftovers.length > 0) throw new NsError('FOLDER_NOT_EMPTY', node.folderPath);
 
   const parentDir = dirname(node.folderPath);
@@ -80,6 +84,7 @@ export async function demote(ctx: OpsContext, node: HNode): Promise<HNode> {
     const file = getFile(ctx.app, node.path);
     await ctx.app.fileManager.renameFile(file, target);
     const emptied = ctx.app.vault.getFolderByPath(node.folderPath!);
+    // Не trashFile: папка уже пуста, в корзине ей делать нечего.
     if (emptied && emptied.children.length === 0) await ctx.app.vault.delete(emptied, true);
   });
 
@@ -125,7 +130,7 @@ export async function convertFolderToNode(
   const space = ctx.index.spaceFor(path);
   const schema = ctx.index.schemaFor(space ? space.path : '');
   if (!schema.depthAllowed(plan.depth)) {
-    throw new NsError('DEPTH_EXCEEDED', `${plan.depth + 1}`);
+    throw new NsError('DEPTH_EXCEEDED', `${plan.depth}`);
   }
 
   // Сверху вниз: каждое следующее звено опирается на предыдущее.
@@ -141,8 +146,8 @@ export async function convertFolderToNode(
      */
     const uid = ctx.index.folderInfo(step.path)?.uid ?? ulid();
 
-    await ensureFolder(ctx.app, step.path);
     await ctx.lock.withSuppressed(async () => {
+      await ensureFolder(ctx.app, step.path);
       await ctx.app.vault.create(
         stepIndexPath,
         buildBody({ typeName: schema.typeNameAt(step.depth), title: basename(step.path), uid }),
@@ -178,10 +183,9 @@ export async function convertNodeToStorage(ctx: OpsContext, node: HNode): Promis
   ctx.meta.patch(folder, { uid: node.uid });
   await ctx.persist();
 
-  await ctx.lock.withSuppressed(async () => {
-    const file = getFile(ctx.app, node.path);
-    // Guard никогда не удаляет пользовательский контент (§8.3) — только в корзину.
-    await ctx.app.vault.trash(file, true);
-  });
+  // §8.3 распространяется и на нас: файл-узел уезжает в нашу корзину,
+  // откуда его вернёт «Отменить последнее действие», а не в системную.
+  const file = getFile(ctx.app, node.path);
+  await trashItems(ctx, [file]);
   ctx.index.touch(folder);
 }

@@ -47,6 +47,7 @@ export async function moveNode(ctx: OpsContext, node: HNode, newParent: HNode): 
   const currentName = node.folderPath ? basename(node.folderPath) : stem(node.path);
   const nextName = withNumberPrefix(currentName, order, numberPrefix);
 
+  // `uniquePath`/`uniqueFolderPath` уже гарантируют свободный путь.
   let dest: string;
   if (node.folderPath) {
     dest = uniqueFolderPath(ctx.app, joinPath(container.folderPath, nextName));
@@ -54,9 +55,8 @@ export async function moveNode(ctx: OpsContext, node: HNode, newParent: HNode): 
     const ext = node.kind === 'canvas' ? '.canvas' : '.md';
     dest = uniquePath(ctx.app, joinPath(container.folderPath, `${nextName}${ext}`));
   }
-  if (exists(ctx.app, dest)) return violation('KIND_NOT_ALLOWED', `Путь занят: ${dest}`, dest);
 
-  const oldCanvasPath = node.path;
+  const oldPath = node.path;
 
   // Obsidian перенесёт всё поддерево и починит ссылки.
   let newNodePath: string;
@@ -69,7 +69,7 @@ export async function moveNode(ctx: OpsContext, node: HNode, newParent: HNode): 
     });
     newNodePath = dest;
   }
-  ctx.index.moveUidHint(oldCanvasPath, newNodePath);
+  ctx.index.moveUidHint(oldPath, newNodePath);
 
   if (node.kind === 'canvas') {
     /*
@@ -77,11 +77,17 @@ export async function moveNode(ctx: OpsContext, node: HNode, newParent: HNode): 
      * по новому пути. Поэтому смотрим в оба места и не теряем иконку с меткой,
      * если нас опередили.
      */
-    const meta = ctx.meta.get(newNodePath) ?? ctx.meta.get(oldCanvasPath);
-    ctx.meta.remove(oldCanvasPath);
+    const meta = ctx.meta.get(newNodePath) ?? ctx.meta.get(oldPath);
+    ctx.meta.remove(oldPath);
     ctx.meta.set(newNodePath, { ...(meta ?? { uid: node.uid }), order });
     await ctx.persist();
   } else {
+    /*
+     * Индекс обязан узнать о переносе ДО syncMirror: в живом Obsidian событие
+     * rename приходит асинхронно, и без touch `byFilePath` внутри syncMirror
+     * возвращал null — `ns-type` листа оставался от прежней глубины.
+     */
+    ctx.index.touch(newNodePath);
     await syncMirror(ctx, newNodePath, container.uid, order);
   }
 
@@ -124,6 +130,8 @@ export async function revertMove(ctx: OpsContext, currentPath: string, oldPath: 
   await ctx.lock.withSuppressed(async () => {
     await ctx.app.fileManager.renameFile(target, normalizePath(oldPath));
   });
+  // Подсказка uid едет за файлом — как во всех остальных переименованиях.
+  ctx.index.moveUidHint(currentPath, oldPath);
   ctx.index.touch(oldPath);
   ctx.index.touch(currentPath);
   await syncContainerName(ctx, oldPath);

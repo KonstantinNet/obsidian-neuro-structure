@@ -108,11 +108,35 @@ export const DEFAULT_SETTINGS: NsSettings = {
 };
 
 export class NsSettingTab extends PluginSettingTab {
+  /**
+   * Отложенное сохранение для текстовых полей: `saveSettings` перечитывает
+   * пространства и пересобирает индекс, и делать это на каждый введённый
+   * символ — значит пересобирать большой vault на каждую букву.
+   */
+  private saveTimer: number | null = null;
+
   constructor(
     app: App,
     private plugin: NeuroStructurePlugin,
   ) {
     super(app, plugin);
+  }
+
+  private saveSoon(): void {
+    if (this.saveTimer !== null) window.clearTimeout(this.saveTimer);
+    this.saveTimer = window.setTimeout(() => {
+      this.saveTimer = null;
+      void this.plugin.saveSettings();
+    }, 600);
+  }
+
+  hide(): void {
+    // Уходя из настроек, не теряем недописанное: дожимаем отложенное сохранение.
+    if (this.saveTimer !== null) {
+      window.clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+      void this.plugin.saveSettings();
+    }
   }
 
   display(): void {
@@ -160,7 +184,7 @@ export class NsSettingTab extends PluginSettingTab {
               .split('\n')
               .map((line) => normalizePath(line.trim()))
               .filter((line) => line !== '');
-            await this.plugin.saveSettings();
+            this.saveSoon();
           });
         t.inputEl.rows = 4;
         t.inputEl.addClass('ns-settings-textarea');
@@ -183,19 +207,24 @@ export class NsSettingTab extends PluginSettingTab {
     new Setting(containerEl).setName('Структура').setHeading();
 
     new Setting(containerEl)
-      .setName('Имя файла-узла')
-      .setDesc('Файл, который превращает папку в узел иерархии.')
+      .setName('Имя фиксированного файла-узла')
+      .setDesc('Используется в режиме «Всегда _index.md» и признаётся в любом режиме. Должно оканчиваться на .md.')
       .addText((t) =>
-        t.setValue(s.indexFileName).onChange(async (v) => {
+        t.setValue(s.indexFileName).onChange((v) => {
           const name = v.trim();
-          if (name === '' || !name.endsWith('.md')) return;
+          if (name === '' || !name.endsWith('.md')) {
+            // Молчаливый отказ сбивает с толку — подсвечиваем, как у схемы.
+            t.inputEl.addClass('ns-invalid');
+            return;
+          }
+          t.inputEl.removeClass('ns-invalid');
           s.indexFileName = name;
-          await this.plugin.saveSettings();
+          this.saveSoon();
         }),
       );
 
     new Setting(containerEl)
-      .setName('Имя файла-узла')
+      .setName('Именование файла-узла')
       .setDesc('«По имени папки» — узел виден в графе и поиске под настоящим именем, а не как _index. После смены выполните команду «Привести имена файлов-узлов к папкам».')
       .addDropdown((d) =>
         d
@@ -218,7 +247,7 @@ export class NsSettingTab extends PluginSettingTab {
             if (!Array.isArray(parsed) || parsed.length === 0) return;
             s.schema = parsed;
             t.inputEl.removeClass('ns-invalid');
-            await this.plugin.saveSettings();
+            this.saveSoon();
           } catch {
             t.inputEl.addClass('ns-invalid');
           }
@@ -315,7 +344,11 @@ export class NsSettingTab extends PluginSettingTab {
         t.setValue(s.interceptNewNote).onChange(async (v) => {
           s.interceptNewNote = v;
           await this.plugin.saveSettings();
-          new Notice('Перезапустите плагин, чтобы применить', 5000);
+          // Выключение действует сразу: патч проверяет настройку при каждом
+          // вызове. Перезапуск нужен только чтобы поставить патч, которого нет.
+          if (v && !this.plugin.newNotePatched()) {
+            new Notice('Перезапустите плагин, чтобы включить перехват', 5000);
+          }
         }),
       );
 
@@ -396,9 +429,9 @@ export class NsSettingTab extends PluginSettingTab {
       .setName('Расширения')
       .setDesc('Через пробел или запятую. md, canvas, картинки и медиа не перехватываются никогда.')
       .addTextArea((t) => {
-        t.setValue(s.codeExtensions.join(' ')).onChange(async (value) => {
+        t.setValue(s.codeExtensions.join(' ')).onChange((value) => {
           s.codeExtensions = sanitizeExtensions(value.split(/[\s,]+/));
-          await this.plugin.saveSettings();
+          this.saveSoon();
         });
         t.inputEl.rows = 4;
         t.inputEl.addClass('ns-settings-textarea');
@@ -414,18 +447,18 @@ export class NsSettingTab extends PluginSettingTab {
         }),
       );
 
-    new Setting(containerEl).setName('Вид').setHeading();
+    new Setting(containerEl).setName('Скрытые папки').setHeading();
 
     new Setting(containerEl)
-      .setName('Скрытые папки')
+      .setName('Список папок')
       .setDesc('По одной в строке. Всё, что начинается с точки, скрывается всегда.')
       .addTextArea((t) => {
-        t.setValue(s.hiddenFolders.join('\n')).onChange(async (value) => {
+        t.setValue(s.hiddenFolders.join('\n')).onChange((value) => {
           s.hiddenFolders = value
             .split('\n')
             .map((l) => l.trim())
             .filter((l) => l !== '');
-          await this.plugin.saveSettings();
+          this.saveSoon();
         });
         t.inputEl.rows = 4;
         t.inputEl.addClass('ns-settings-textarea');

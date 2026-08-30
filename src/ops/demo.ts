@@ -15,6 +15,7 @@ import type { HNode } from '../model/types';
 import { joinPath, normalizePath } from '../util/paths';
 import { createChild, createPlainFile, createRoot, createStorageFolder } from './create';
 import { patchFile, patchFolder } from './meta';
+import { trashItems } from './trash';
 import { getFile, type OpsContext } from './context';
 
 /** Имя корня демо. По нему же оно и удаляется — целиком и без остатка. */
@@ -108,8 +109,7 @@ const SVG_SAMPLE = [
  * в существующее дерево значит превратить проверку в кашу.
  */
 export async function seedDemo(ctx: OpsContext, spacePath: string): Promise<DemoReport> {
-  const rootPath = joinPath(spacePath, DEMO_ROOT);
-  const report: DemoReport = { root: rootPath, nodes: 0, folders: 0, files: 0 };
+  const report: DemoReport = { root: '', nodes: 0, folders: 0, files: 0 };
 
   const root = await createRoot(ctx, spacePath, {
     kind: 'note',
@@ -118,6 +118,10 @@ export async function seedDemo(ctx: OpsContext, spacePath: string): Promise<Demo
     icon: 'flask-conical',
     description: 'Витрина возможностей: удаляется одной командой',
   });
+  // Путь — фактический, из созданного узла: с числовым префиксом папка
+  // называется «10 Демо», и собранный руками путь врал бы.
+  const rootPath = root.folderPath ?? root.path;
+  report.root = rootPath;
   report.nodes += 1;
   await addTags(ctx, root, ['демо', 'витрина']);
 
@@ -152,7 +156,7 @@ export async function seedDemo(ctx: OpsContext, spacePath: string): Promise<Demo
   });
   report.nodes += 1;
   for (const form of DOC_FORMS) {
-    await child(ctx, forms, { title: form.label, form: form.name as DocFormName });
+    await child(ctx, forms, { title: form.label, form: form.name });
     report.nodes += 1;
   }
 
@@ -263,13 +267,11 @@ export async function removeDemo(ctx: OpsContext, spacePath: string): Promise<nu
     const folder = ctx.app.vault.getAbstractFileByPath(rootPath);
     if (!folder) continue;
 
-    await ctx.lock.withSuppressed(async () => {
-      await ctx.app.vault.trash(folder, true);
-    });
+    // В нашу корзину, как и всё остальное удаление: из `.neuro/attic/trash`
+    // можно вернуть, из системной — нет.
+    await trashItems(ctx, [folder]);
 
-    for (const path of ctx.meta.paths()) {
-      if (path === rootPath || path.startsWith(`${rootPath}/`)) ctx.meta.remove(path);
-    }
+    ctx.meta.removeSubtree(rootPath);
     removed += 1;
   }
 

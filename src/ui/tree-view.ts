@@ -33,7 +33,16 @@ export class HierarchyView extends ItemView {
      * у остального Obsidian.
      */
     this.scope = new Scope(this.app.scope);
-    const remove = (event: KeyboardEvent): false => {
+    const remove = (event: KeyboardEvent): boolean => {
+      /*
+       * Scope панели активен и когда фокус в её полях ввода — в поиске, в датах
+       * фильтра. Там Backspace обязан стирать символ, а не открывать «Удалить?».
+       * `true` = пропустить событие дальше, к обычной обработке.
+       */
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return true;
+      }
       event.preventDefault();
       void this.controller.deleteMarked();
       return false;

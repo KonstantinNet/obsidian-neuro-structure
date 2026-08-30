@@ -114,11 +114,15 @@ function trimBlank(text: string): string {
 
 export function stripFrontmatter(text: string): { frontmatter: string | null; rest: string } {
   if (!text.startsWith('---\n')) return { frontmatter: null, rest: text };
-  const end = text.indexOf('\n---', 3);
-  if (end === -1) return { frontmatter: null, rest: text };
+  // Закрывашка — строго `---` на своей строке: `----` и `---текст` — это
+  // содержимое документа, и резать по ним нельзя.
+  const close = /\n---[ \t]*(?:\r?\n|$)/g;
+  close.lastIndex = 3;
+  const m = close.exec(text);
+  if (!m) return { frontmatter: null, rest: text };
   return {
-    frontmatter: text.slice(4, end),
-    rest: text.slice(end + 4).replace(/^\n/, ''),
+    frontmatter: text.slice(4, Math.max(4, m.index)),
+    rest: text.slice(m.index + m[0].length),
   };
 }
 
@@ -140,12 +144,4 @@ export function previewLines(plan: ImportPlan, rootTitle: string): { depth: numb
   };
   push(plan.children, 1);
   return out;
-}
-
-/**
- * Глубина, дальше которой резать нельзя, потому что схема кончится.
- * Возвращает максимальный уровень заголовка, который ещё поместится.
- */
-export function levelBudget(availableDepth: number): number {
-  return Math.max(0, availableDepth);
 }

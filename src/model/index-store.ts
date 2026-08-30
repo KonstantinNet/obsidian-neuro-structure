@@ -76,6 +76,7 @@ export interface IndexConfig {
   exceptions: string[];
 }
 
+// Это фолбэк: фактический (настраиваемый) configDir дописывает main в buildIndexConfig.
 export const DEFAULT_HIDDEN_FOLDERS = ['.obsidian', '.neuro', '.git', '.trash'];
 
 /** §16.2 — `00_Inbox` никогда не строгий. Захардкожено. */
@@ -177,20 +178,25 @@ export class HierarchyIndex {
     while (dir !== '') {
       const container = this.containerFile(dir);
       const node = container ? this.byFilePath(container) : null;
-      if (node) return node;
+      /*
+       * `folderPath` обязателен: лист, названный как папка пространства
+       * (`Знания/Знания.md`), проходит `containerFile`, но контейнером не
+       * является — без проверки он «владел» бы всем корнем пространства.
+       */
+      if (node?.folderPath) return node;
       dir = dirname(dir);
     }
     return null;
   }
 
   roots(): HNode[] {
-    return this.rootUids.map((u) => this.byUid.get(u)!).filter(Boolean);
+    return this.rootUids.map((u) => this.byUid.get(u)).filter((n): n is HNode => !!n);
   }
 
   children(uid: string): HNode[] {
     const node = this.byUid.get(uid);
     if (!node) return [];
-    return node.childUids.map((u) => this.byUid.get(u)!).filter(Boolean);
+    return node.childUids.map((u) => this.byUid.get(u)).filter((n): n is HNode => !!n);
   }
 
   /** От родителя к корню. */
@@ -222,15 +228,18 @@ export class HierarchyIndex {
   }
 
   isAncestorOf(a: string, b: string): boolean {
+    if (a === b) return false;
     const an = this.byUid.get(a);
     const bn = this.byUid.get(b);
     if (!an || !bn) return false;
-    return isAncestorPathOf(an.path, bn.path);
+    // Контейнерность известна самому индексу — не выводим её из имени файла
+    // заново: с нестандартным `indexFileName` вывод по имени промахивался.
+    return an.folderPath !== null && isInside(an.folderPath, bn.path);
   }
 
   /** Проверка по путям — нужна canvas-guard'у, где узлов может и не быть в индексе. */
   isAncestorOfPath(candidateAncestorPath: string, descendantPath: string): boolean {
-    return isAncestorPathOf(candidateAncestorPath, descendantPath);
+    return isAncestorPathOf(candidateAncestorPath, descendantPath, this.config.indexFileName);
   }
 
   isSelfOrAncestorPath(candidatePath: string, selfPath: string): boolean {
@@ -263,17 +272,8 @@ export class HierarchyIndex {
   }
 
   /**
-   * Что нужно сделать, чтобы папка стала узлом.
-   *
-   * ADR-9: узлом становится только папка на непрерывной цепочке `_index.md`
-   * от корня пространства. Если выше по пути есть обычные папки, они обязаны
-   * стать узлами тоже — иначе созданный `_index.md` останется просто файлом
-   * с необычным именем, и никакого узла не появится.
-   *
-   * `null` — папка вообще вне управляемого пространства.
-   */
-  /**
    * Можно ли сделать папку узлом и на каком уровне он окажется.
+   * `null` — папка вообще вне управляемого пространства.
    *
    * `missing` остаётся в ответе ради совместимости, но всегда пуст: обычные
    * папки между узлами больше не разрывают иерархию (см. «Прозрачные папки»).
@@ -475,7 +475,6 @@ export class HierarchyIndex {
     }
   }
 
-  /** Ближайшая папка-контейнер вверх по пути, с непрерывной цепочкой до корня (ADR-9). */
   /**
    * Папка, пересборка которой покроет изменения по этому пути.
    *
@@ -557,12 +556,23 @@ export class HierarchyIndex {
     this.sortRoots();
   }
 
-  /** Удаляет из индекса всё, что лежит внутри пути (и сам путь). */
+  /**
+   * Удаляет из индекса всё, что лежит внутри пути (и сам путь).
+   *
+   * Поддеревья вложенных пространств не трогаются: их узлы регистрирует и
+   * сбрасывает собственный проход этих пространств. Без этой границы рескан
+   * внешнего пространства ронял чужие узлы, и до ближайшего touch внутри
+   * вложенного они пропадали из индекса.
+   */
   private dropSubtreeByPathPrefix(prefix: string): void {
     const p = normalizePath(prefix);
+    const scope = this.spaceKeyOf(p);
+    const sameSpace = (path: string) => this.spaceKeyOf(path) === scope;
     const doomed: HNode[] = [];
     for (const node of this.byUid.values()) {
-      if (node.path === p || isInside(p, node.path) || node.folderPath === p) doomed.push(node);
+      if ((node.path === p || isInside(p, node.path) || node.folderPath === p) && sameSpace(node.path)) {
+        doomed.push(node);
+      }
     }
     for (const node of doomed) {
       this.byUid.delete(node.uid);
@@ -574,14 +584,30 @@ export class HierarchyIndex {
       this.rootUids = this.rootUids.filter((u) => u !== node.uid);
     }
     for (const key of [...this.storagesByPath.keys()]) {
-      if (key === p || isInside(p, key)) this.storagesByPath.delete(key);
+      if ((key === p || isInside(p, key)) && sameSpace(key)) this.storagesByPath.delete(key);
     }
     for (const key of [...this.attachmentsByPath.keys()]) {
-      if (key === p || isInside(p, key)) this.attachmentsByPath.delete(key);
+      if ((key === p || isInside(p, key)) && sameSpace(key)) this.attachmentsByPath.delete(key);
     }
     for (const key of [...this.orphanIndexes]) {
-      if (key === p || isInside(p, key)) this.orphanIndexes.delete(key);
+      if ((key === p || isInside(p, key)) && sameSpace(key)) this.orphanIndexes.delete(key);
     }
+  }
+
+  /** Ключ пространства, которому принадлежит путь; null — свободная часть vault. */
+  private spaceKeyOf(path: string): string | null {
+    const space = this.spaceFor(path);
+    return space ? normalizePath(space.path) : null;
+  }
+
+  /** Корень другого пространства из конфигурации — его сканирует не наш проход. */
+  private isForeignSpaceRoot(path: string, space: SpaceConfig): boolean {
+    const sp = normalizePath(space.path);
+    const p = normalizePath(path);
+    return this.config.spaces.some((s) => {
+      const other = normalizePath(s.path);
+      return other === p && other !== sp;
+    });
   }
 
   /**
@@ -610,27 +636,21 @@ export class HierarchyIndex {
       if (this.isHidden(entry.path)) continue;
 
       if (entry.isFolder) {
+        if (this.isForeignSpaceRoot(entry.path, space)) {
+          /*
+           * Корень вложенного пространства сканирует его собственный проход
+           * rebuild. Здесь он остаётся обычной папкой — иначе каждый его узел
+           * регистрировался бы дважды: за внешним пространством и за своим,
+           * и `roots()` возвращал дубли.
+           */
+          this.registerStorage(entry.path, ownerUid, childDepth, space);
+          continue;
+        }
         if (this.containerFile(entry.path) !== null) {
           const child = this.scanContainer(entry.path, ownerUid, childDepth, space);
           if (child) childNodes.push(child);
         } else {
-          // ADR-8: нет файла-узла ⇒ обычная папка. Как папка она видна всегда.
-          // Пустой parentUid означает «лежит прямо в корне пространства»: там узла-владельца
-          // нет, но папка всё равно должна быть видна и доступна.
-          const meta = this.host.folderMeta(entry.path);
-          this.storagesByPath.set(entry.path, {
-            path: entry.path,
-            name: basename(entry.path),
-            icon: cleanIcon(meta?.icon),
-            description: cleanText(meta?.description),
-            label: readLabel(meta?.label),
-            titleColor: readTitleColor(meta?.titleColor),
-            labelOwn: meta?.labelOwn === 'true',
-            parentUid: ownerUid ?? '',
-            spacePath: normalizePath(space.path),
-            depth: childDepth,
-            looksLikeNode: this.storageLooksLikeNode(entry.path),
-          });
+          this.registerStorage(entry.path, ownerUid, childDepth, space);
 
           /*
            * Прозрачная папка.
@@ -679,6 +699,28 @@ export class HierarchyIndex {
     }
 
     return childNodes;
+  }
+
+  /**
+   * ADR-8: нет файла-узла ⇒ обычная папка. Как папка она видна всегда.
+   * Пустой parentUid означает «лежит прямо в корне пространства»: там
+   * узла-владельца нет, но папка всё равно должна быть видна и доступна.
+   */
+  private registerStorage(path: string, ownerUid: string | null, depth: number, space: SpaceConfig): void {
+    const meta = this.host.folderMeta(path);
+    this.storagesByPath.set(path, {
+      path,
+      name: basename(path),
+      icon: cleanIcon(meta?.icon),
+      description: cleanText(meta?.description),
+      label: readLabel(meta?.label),
+      titleColor: readTitleColor(meta?.titleColor),
+      labelOwn: meta?.labelOwn === 'true',
+      parentUid: ownerUid ?? '',
+      spacePath: normalizePath(space.path),
+      depth,
+      looksLikeNode: this.storageLooksLikeNode(path),
+    });
   }
 
   /** Обход прозрачной папки: свои узлы она отдаёт наверх, ближайшему узлу. */
@@ -768,7 +810,10 @@ export class HierarchyIndex {
         });
       }
     } else if (isSpaceRoot) {
-      this.rootUids.push(...childNodes.map((c) => c.uid));
+      // Рескан корня зовётся и из touch: без проверки узел попадал бы в список дважды.
+      for (const c of childNodes) {
+        if (!this.rootUids.includes(c.uid)) this.rootUids.push(c.uid);
+      }
       this.sortRoots();
     }
 
@@ -820,11 +865,16 @@ export class HierarchyIndex {
     const typeName = schema.typeNameAt(depth);
 
     const uid = pickUid(fm?.['ns-uid'], meta?.uid, this.uidHints.get(path), path);
-    // Кэш догнал — подсказка больше не нужна.
-    if (typeof fm?.['ns-uid'] === 'string' && this.uidHints.has(path)) this.uidHints.delete(path);
-    const order =
-      knownOrder ??
-      pickOrder(fm?.['ns-order'], meta?.order, readNumberPrefix(rawName));
+    // Кэш (или sidecar канваса) догнал — подсказка больше не нужна.
+    if (this.uidHints.has(path) && (typeof fm?.['ns-uid'] === 'string' || typeof meta?.uid === 'string')) {
+      this.uidHints.delete(path);
+    }
+    /*
+     * `knownOrder` — только фолбэк на окно, пока frontmatter не разобран.
+     * Стоило ему быть приоритетнее — и внешняя правка `ns-order` в файле
+     * контейнера молча затиралась прежним порядком до полной пересборки.
+     */
+    const order = pickOrder(fm?.['ns-order'], meta?.order, knownOrder, readNumberPrefix(rawName));
 
     const node: HNode = {
       uid,
@@ -843,7 +893,7 @@ export class HierarchyIndex {
       titleColor: readTitleColor(fm?.['ns-title-color'] ?? meta?.titleColor),
       labelOwn: (fm?.['ns-label-own'] ?? meta?.labelOwn) === true || (fm?.['ns-label-own'] ?? meta?.labelOwn) === 'true',
       description: cleanText(
-        typeof fm?.['ns-description'] === 'string' ? (fm['ns-description'] as string) : meta?.description,
+        typeof fm?.['ns-description'] === 'string' ? fm['ns-description'] : meta?.description,
       ),
       violations: [],
       spacePath: normalizePath(space.path),
@@ -899,7 +949,7 @@ export class HierarchyIndex {
     if (entries.length > 40) return false;
     let checked = 0;
     for (const entry of entries) {
-      if (entry.isFolder || extname(entry.path) !== '.md') continue;
+      if (entry.isFolder || extname(entry.path).toLowerCase() !== '.md') continue;
       if (++checked > 20) break;
       const fm = this.host.frontmatter(entry.path);
       if (fm && typeof fm['ns-uid'] === 'string') return true;
@@ -1005,12 +1055,18 @@ export function isPathUid(uid: string): boolean {
   return isSyntheticUid(uid);
 }
 
-function pickOrder(fmOrder: unknown, metaOrder: number | undefined, prefix: number | null): number {
+function pickOrder(
+  fmOrder: unknown,
+  metaOrder: number | undefined,
+  knownOrder: number | undefined,
+  prefix: number | null,
+): number {
   if (typeof fmOrder === 'number' && Number.isFinite(fmOrder)) return fmOrder;
   if (typeof fmOrder === 'string' && fmOrder.trim() !== '' && Number.isFinite(Number(fmOrder))) {
     return Number(fmOrder);
   }
   if (typeof metaOrder === 'number' && Number.isFinite(metaOrder)) return metaOrder;
+  if (typeof knownOrder === 'number' && Number.isFinite(knownOrder)) return knownOrder;
   if (prefix !== null) return prefix;
   return Number.MAX_SAFE_INTEGER; // без порядка — в конец, но по алфавиту
 }

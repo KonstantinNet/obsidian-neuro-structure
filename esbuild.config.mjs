@@ -5,7 +5,7 @@ import esbuildSvelte from 'esbuild-svelte';
 import { sveltePreprocess } from 'svelte-preprocess';
 
 const banner = `/*
-Neuro Structure — сборка esbuild. Исходники: https://github.com/neuro/obsidian-neuro-structure
+Neuro Structure — сборка esbuild. Исходники лежат рядом, в src/ этого репозитория.
 */`;
 
 const prod = process.argv[2] === 'production';

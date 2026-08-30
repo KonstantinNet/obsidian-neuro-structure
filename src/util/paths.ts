@@ -71,12 +71,16 @@ export function isSelfOrInside(folder: string, child: string): boolean {
  * Оба аргумента — пути *узлов* (до `_index.md` контейнера либо до файла-листа).
  * Предком считается контейнер, в папке которого лежит потомок.
  */
-export function isAncestorPathOf(ancestorNodePath: string, descendantNodePath: string): boolean {
+export function isAncestorPathOf(
+  ancestorNodePath: string,
+  descendantNodePath: string,
+  indexFileName?: string,
+): boolean {
   const a = normalizePath(ancestorNodePath);
   const d = normalizePath(descendantNodePath);
   if (a === d) return false;
   // Лист не может быть предком: у него нет папки-контейнера.
-  const scope = nodeScopeFolder(a);
+  const scope = nodeScopeFolder(a, indexFileName);
   if (scope === null) return false;
   return isInside(scope, d);
 }
@@ -138,10 +142,17 @@ export function sanitizeFileName(title: string): string {
   return cleaned === '' ? 'Без названия' : cleaned.slice(0, 120);
 }
 
-/** '01', '02', ... — числовой префикс порядка (§7.3). */
-export function pad(order: number): string {
+/**
+ * '01', '02', ... — числовой префикс порядка (§7.3).
+ *
+ * `width` — минимальная ширина. Когда порядков в наборе больше девяти, все
+ * соседи обязаны получить одну ширину, иначе `100` лексикографически встаёт
+ * между `10` и `20` и порядок на диске расползается; ширину по всему набору
+ * считает reorder и передаёт сюда.
+ */
+export function pad(order: number, width = 2): string {
   const n = Math.max(0, Math.floor(order));
-  return n < 100 ? String(n).padStart(2, '0') : String(n);
+  return String(n).padStart(width, '0');
 }
 
 /** Отрезает числовой префикс из имени: '01 Глава A' → 'Глава A'. */

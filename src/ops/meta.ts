@@ -19,6 +19,22 @@ export function normalizeIconId(icon: string): string {
   return icon.trim().replace(/^lucide-/, '');
 }
 
+/*
+ * Нормализация «мягких» полей — одна на все три адресата патча (узел, папка,
+ * обычный файл): раньше она была продублирована с расхождениями, и файл,
+ * например, не чистил префикс `lucide-` у иконки.
+ */
+function normIcon(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  return normalizeIconId(value) || null;
+}
+
+function normText(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  return value?.trim() ? value.trim() : null;
+}
+
 type Patch = {
   icon?: string | null;
   description?: string | null;
@@ -47,9 +63,10 @@ const FRONTMATTER_KEYS = {
 export async function patchNode(ctx: OpsContext, node: HNode, patch: Patch): Promise<void> {
   const normalized: Patch = {
     ...patch,
-    icon: patch.icon === undefined ? undefined : patch.icon === null ? null : normalizeIconId(patch.icon) || null,
-    description:
-      patch.description === undefined ? undefined : patch.description?.trim() ? patch.description.trim() : null,
+    icon: normIcon(patch.icon),
+    description: normText(patch.description),
+    // `false` во frontmatter не пишем: отсутствие ключа и есть «выключено».
+    labelOwn: patch.labelOwn === undefined ? undefined : patch.labelOwn ? true : null,
   };
 
   if (node.kind === 'canvas') {
@@ -102,9 +119,8 @@ export async function patchFolder(
 ): Promise<void> {
   const path = normalizePath(folderPath);
   ctx.meta.patch(path, {
-    icon: patch.icon === undefined ? undefined : patch.icon === null ? null : normalizeIconId(patch.icon) || null,
-    description:
-      patch.description === undefined ? undefined : patch.description?.trim() ? patch.description.trim() : null,
+    icon: normIcon(patch.icon),
+    description: normText(patch.description),
     label: patch.label === undefined ? undefined : (patch.label ?? null),
     titleColor: patch.titleColor === undefined ? undefined : (patch.titleColor ?? null),
     labelOwn: patch.labelOwn === undefined ? undefined : patch.labelOwn ? 'true' : null,
@@ -136,8 +152,8 @@ export async function patchFile(
    */
   ctx.meta.patch(path, {
     label: patch.label === undefined ? undefined : (patch.label ?? null),
-    icon: patch.icon === undefined ? undefined : (patch.icon ?? null),
-    description: patch.description === undefined ? undefined : (patch.description ?? null),
+    icon: normIcon(patch.icon),
+    description: normText(patch.description),
     titleColor: patch.titleColor === undefined ? undefined : (patch.titleColor ?? null),
     labelOwn: patch.labelOwn === undefined ? undefined : patch.labelOwn ? 'true' : null,
   });

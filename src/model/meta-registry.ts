@@ -91,6 +91,22 @@ export class MetaRegistry {
   }
 
   /**
+   * Убрать запись пути и всё, что лежало внутри него как папки.
+   * Симметрично `remap`: удаление папки без этого оставляло записи вложенных
+   * путей висеть в файле навсегда.
+   */
+  removeSubtree(path: string): void {
+    const prefix = `${path}/`;
+    let removed = false;
+    for (const key of [...this.entries.keys()]) {
+      if (key !== path && !key.startsWith(prefix)) continue;
+      this.entries.delete(key);
+      removed = true;
+    }
+    if (removed) this.version += 1;
+  }
+
+  /**
    * Переезд пути: сама запись и всё, что лежало внутри переименованной папки.
    *
    * Ключ — путь, поэтому без этого любое переименование теряло метку, иконку,
@@ -150,9 +166,7 @@ export class MetaRegistry {
   static parse(raw: unknown): MetaRegistry {
     const registry = new MetaRegistry();
     const source =
-      raw && typeof raw === 'object' && 'entries' in raw
-        ? (raw as { entries: unknown }).entries
-        : raw;
+      raw && typeof raw === 'object' && 'entries' in raw ? raw.entries : raw;
     if (!source || typeof source !== 'object') return registry;
 
     for (const [path, value] of Object.entries(source as Record<string, unknown>)) {

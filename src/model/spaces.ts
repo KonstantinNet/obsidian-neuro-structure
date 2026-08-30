@@ -79,7 +79,7 @@ export function parseSpacesYaml(
         mode: 'off',
         levels: defaults.levels ?? DEFAULT_SCHEMA,
         canvasContainer: defaults.canvasContainer ?? false,
-        numberPrefix: defaults.numberPrefix ?? true,
+        numberPrefix: defaults.numberPrefix ?? false,
         zone,
       });
       continue;
@@ -91,7 +91,7 @@ export function parseSpacesYaml(
       ? (modeRaw as SpaceConfig['mode'])
       : 'strict';
     if (modeRaw !== undefined && mode !== modeRaw) {
-      problems.push(`«${path}»: неизвестный mode «${String(modeRaw)}», взят strict`);
+      problems.push(`«${path}»: неизвестный mode «${JSON.stringify(modeRaw)}», взят strict`);
     }
 
     spaces.push({
@@ -240,7 +240,17 @@ export function listSpacePaths(text: string): string[] {
 function pathInEntry(line: string): string | null {
   const match = /^\s*-\s*path\s*:\s*(.+?)\s*$/.exec(line);
   if (!match) return null;
-  return normalizePath(match[1].replace(/^["']|["']$/g, ''));
+  let value = match[1];
+  // Хвостовой комментарий — не часть пути. Файл правится человеком, и
+  // `- path: "Знания" # главное` — легальная строка, а не опечатка.
+  const quote = value[0] === '"' || value[0] === "'" ? value[0] : null;
+  if (quote) {
+    const close = value.indexOf(quote, 1);
+    if (close !== -1) value = value.slice(1, close);
+  } else {
+    value = value.replace(/\s+#.*$/, '');
+  }
+  return normalizePath(value.trim());
 }
 
 /**

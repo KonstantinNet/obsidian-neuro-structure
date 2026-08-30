@@ -214,6 +214,9 @@ body.ns-hide-properties .markdown-preview-view .frontmatter { display: none; }
 
 .ns-settings-textarea { width: 100%; font-family: var(--font-monospace); }
 .ns-settings-note { color: var(--text-faint); font-size: var(--font-ui-smaller); margin: 8px 0 16px; }
+/* Замечания к spaces.yaml должны отличаться от обычной заметки с первого взгляда. */
+.ns-settings-problems { color: var(--text-error); }
+/* !important перебивает рамку нативного инпута — без него подсветка не видна. */
 .ns-invalid { border-color: var(--text-error) !important; }
 
 /* §11 — тач-таргеты ≥ 44 px; всё, что доступно только по :hover, продублировано в меню. */
@@ -507,28 +510,18 @@ body.ns-hide-properties .markdown-preview-view .frontmatter { display: none; }
   border-radius: var(--radius-s);
   background: var(--background-modifier-border);
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: var(--font-smallest, 10px);
   white-space: nowrap;
 }
 
 .is-mobile .ns-search-input { font-size: var(--font-ui-medium); }
 .is-mobile .ns-chip { padding: 6px 12px; }
 
-/* ── Сквозное чтение ── */
-.ns-read { padding: 16px 24px 64px; overflow-y: auto; }
+/* ── Сквозное чтение: крошки и клик по заголовку ──
+   Каркас и остальные правила читалки — ниже, в «Сквозное чтение: каркас». */
 .ns-read-breadcrumbs { color: var(--text-faint); font-size: var(--font-ui-smaller); }
-.ns-read-summary { color: var(--text-faint); font-size: var(--font-ui-smaller); margin-bottom: 20px; }
-
-.ns-read-section { margin-bottom: 28px; }
-.ns-read-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-.ns-read-icon { color: var(--text-muted); align-self: center; }
-.ns-read-icon svg { width: 16px; height: 16px; }
-.ns-read-title { margin: 0; cursor: pointer; }
+.ns-read-title { cursor: pointer; }
 .ns-read-title:hover { color: var(--text-accent); }
-.ns-read-desc { color: var(--text-faint); font-size: var(--font-ui-smaller); }
-.ns-read-body { margin-top: 8px; }
-.ns-read-empty { color: var(--text-faint); font-size: var(--font-ui-smaller); }
-.ns-read-canvas { cursor: pointer; }
 
 /* ── Просмотр кода ── */
 .ns-code { display: flex; flex-direction: column; height: 100%; padding: 0; overflow: hidden; }
@@ -905,10 +898,3 @@ body.ns-hide-properties .markdown-preview-view .frontmatter { display: none; }
   background-color: color-mix(in oklch, var(--interactive-accent) 26%, transparent);
 }
 
-/*
- * Вложенность отмеченной папки. Удаление папки уносит и содержимое, поэтому
- * область показывается целиком — тем же приёмом, что и при перетаскивании.
- */
-.ns-row.ns-row-mark-region:not(.ns-row-marked) {
-  background-color: color-mix(in oklch, var(--interactive-accent) 8%, transparent);
-}

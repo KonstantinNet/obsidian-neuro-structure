@@ -33,6 +33,13 @@ import 'prismjs/components/prism-ini';
 import 'prismjs/components/prism-docker';
 import 'prismjs/components/prism-makefile';
 
+/*
+ * Глобальный `Prism` был нужен только компонентам грамматик выше — убираем,
+ * чтобы не висеть в globalThis после выгрузки плагина и не конфликтовать
+ * с чужим Prism (другой плагин, своя версия).
+ */
+delete (globalThis as { Prism?: unknown }).Prism;
+
 export default Prism;
 
 /** Есть ли грамматика — иначе показываем текст без подсветки, а не пустоту. */

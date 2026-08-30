@@ -84,7 +84,10 @@ export const DOC_FORMS: DocFormDef[] = [
 export const DEFAULT_FORM: DocFormName = 'plain';
 
 function isoDate(now: Date): string {
-  return now.toISOString().slice(0, 10);
+  // Локальный день, а не UTC: вечером `toISOString` давал бы завтрашнюю дату.
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  return `${now.getFullYear()}-${mm}-${dd}`;
 }
 
 export function docForm(name: string | undefined): DocFormDef {

@@ -124,7 +124,8 @@ export class CodeView extends TextFileView {
     const code = pre.createEl('code');
     if (highlighted !== null) {
       // Разметку строит Prism из текста файла: сторонних источников здесь нет.
-      code.innerHTML = highlighted;
+      // eslint-disable-next-line no-unsanitized/property -- вывод Prism.highlight: текст уже экранирован
+    code.innerHTML = highlighted;
     } else {
       code.setText(this.data);
     }

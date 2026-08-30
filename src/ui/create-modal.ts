@@ -443,7 +443,9 @@ export class CreateModal extends Modal {
     this.resolve({
       what: this.what,
       title,
-      form: this.what === 'document' ? this.form : undefined,
+      // Тип есть и у документа, и у узла — ряд «Тип документа» показывается
+      // обоим, и выбранное не должно молча теряться для узла.
+      form: this.what === 'document' || this.what === 'node' ? this.form : undefined,
       icon: meta ? this.icon : undefined,
       description: meta ? this.description.trim() || undefined : undefined,
       label: (this.opts.labelAllowed?.(this.what) ?? true) ? this.label : undefined,

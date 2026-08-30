@@ -101,6 +101,9 @@
     return () => {
       unsubscribe();
       ro.disconnect();
+      // Отложенные таймеры не должны дёргать контроллер после размонтирования.
+      if (searchTimer) clearTimeout(searchTimer);
+      if (hoverTimer) clearTimeout(hoverTimer);
     };
   });
 
@@ -500,8 +503,11 @@
   </div>
 {/if}
 
+<!-- role="tree": контейнер строк — дерево и для читалок экрана, и для a11y-проверки Svelte. -->
 <div
   class="ns-tree-scroller"
+  role="tree"
+  tabindex="-1"
   class:ns-tree-root-drop={rootDropActive}
   bind:this={scroller}
   onscroll={onScroll}

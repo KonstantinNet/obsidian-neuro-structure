@@ -56,6 +56,55 @@ export class FakeApp {
 class FakeVaultApi {
   constructor(private app: FakeApp) {}
 
+  /**
+   * Низкоуровневый adapter — им пользуются корзина и чердак (`.neuro/attic/`).
+   * Перенос в attic записывается в `app.trashed`: тесты §8.3 проверяют «ушло
+   * в корзину» по этому логу, как раньше при `vault.trash`.
+   */
+  adapter = {
+    exists: async (p: string): Promise<boolean> => this.app.exists(p),
+    read: async (p: string): Promise<string> => {
+      const v = this.app.files.get(normalizePath(p));
+      if (v === undefined) throw new Error(`нет файла: ${p}`);
+      return v;
+    },
+    write: async (p: string, content: string): Promise<void> => {
+      const n = normalizePath(p);
+      this.app.ensureFolders(dirname(n));
+      this.app.files.set(n, content);
+    },
+    mkdir: async (p: string): Promise<void> => {
+      this.app.ensureFolders(normalizePath(p));
+    },
+    rename: async (from: string, to: string): Promise<void> => {
+      const f = normalizePath(from);
+      const t = normalizePath(to);
+      if (this.app.exists(t)) throw new Error(`Путь занят: ${t}`);
+      if (t.startsWith('.neuro/attic/')) this.app.trashed.push(f);
+      this.app.ensureFolders(dirname(t));
+      if (this.app.files.has(f)) {
+        this.app.files.set(t, this.app.files.get(f)!);
+        this.app.files.delete(f);
+        return;
+      }
+      if (!this.app.folders.has(f)) throw new Error(`нет пути: ${f}`);
+      for (const key of [...this.app.files.keys()]) {
+        if (key.startsWith(f + '/')) {
+          this.app.files.set(t + key.slice(f.length), this.app.files.get(key)!);
+          this.app.files.delete(key);
+        }
+      }
+      for (const key of [...this.app.folders]) {
+        if (key === f || key.startsWith(f + '/')) {
+          this.app.folders.add(t + key.slice(f.length));
+          this.app.folders.delete(key);
+        }
+      }
+    },
+    list: async (): Promise<{ files: string[]; folders: string[] }> => ({ files: [], folders: [] }),
+    stat: async (): Promise<null> => null,
+  };
+
   getAbstractFileByPath(path: string): TAbstractFile | null {
     const p = normalizePath(path);
     if (this.app.files.has(p)) return makeFile(p);

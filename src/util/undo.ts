@@ -11,8 +11,6 @@
 export interface UndoEntry {
   /** Что показать человеку: «Удалено: 3 объекта». */
   label: string;
-  /** Когда произошло — нужно, чтобы не предлагать отменить забытое. */
-  at: number;
   undo(): Promise<void>;
 }
 
@@ -31,7 +29,7 @@ export class UndoStack {
   }
 
   push(label: string, undo: () => Promise<void>): void {
-    this.entries.push({ label, at: Date.now(), undo });
+    this.entries.push({ label, undo });
     // Глубина ограничена: держать бесконечную историю замыканий, ссылающихся
     // на пути, которых уже нет, — способ накопить сюрпризов, а не пользы.
     if (this.entries.length > this.limit) this.entries.shift();

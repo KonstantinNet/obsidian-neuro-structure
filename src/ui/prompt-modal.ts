@@ -99,7 +99,7 @@ export class ChoiceModal<T> extends Modal {
         }
       };
     }
-    window.setTimeout(() => (contentEl.querySelector('.ns-choice-item') as HTMLElement | null)?.focus(), 0);
+    window.setTimeout(() => contentEl.querySelector<HTMLElement>('.ns-choice-item')?.focus(), 0);
   }
 
   onClose(): void {

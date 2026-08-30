@@ -56,6 +56,7 @@ import {
   containerFileName,
   dirname,
   extname,
+  isDotted,
   isInside,
   isVaultRoot,
   joinPath,
@@ -138,10 +139,12 @@ export default class NeuroStructurePlugin extends Plugin {
   private metaSaved = 0;
   index!: HierarchyIndex;
   lock = new MutationLock();
+  private readerRefreshTimer: number | null = null;
   private queue = new SerialQueue();
   private guard!: VaultGuard;
   private canvasGuard!: CanvasGuard;
   private guardsRegistered = false;
+  private newNoteIntercepted = false;
   private spacesProblems: string[] = [];
 
   async onload(): Promise<void> {
@@ -177,12 +180,14 @@ export default class NeuroStructurePlugin extends Plugin {
     this.app.workspace.onLayoutReady(async () => {
       await this.reloadSpaces();
       this.index.rebuild();
+      this.pruneMeta();
       this.registerGuards(); // хуки вешаем ПОСЛЕ первой сборки
       this.requestRender();
     });
   }
 
   onunload(): void {
+    if (this.readerRefreshTimer !== null) window.clearTimeout(this.readerRefreshTimer);
     // Дебаунс мог не успеть сработать — дописываем реестр немедленно, иначе
     // выключение плагина сразу после правки метки её потеряет.
     void this.flushMeta();
@@ -208,7 +213,7 @@ export default class NeuroStructurePlugin extends Plugin {
        */
       this.settings.schema = DEFAULT_SETTINGS.schema;
       await this.saveData(this.settings);
-      console.info('[neuro-structure] схема обновлена: канвас разрешён на верхнем уровне');
+      console.debug('[neuro-structure] схема обновлена: канвас разрешён на верхнем уровне');
     }
     if (!this.settings.canvasMeta) this.settings.canvasMeta = {};
     if (!this.settings.folderMeta) this.settings.folderMeta = {};
@@ -261,7 +266,7 @@ export default class NeuroStructurePlugin extends Plugin {
     this.settings.folderMeta = {};
     this.settings.fileMeta = {};
     await this.saveData(this.settings);
-    console.info('[neuro-structure] метаданные переехали в', META_FILE);
+    console.debug('[neuro-structure] метаданные переехали в', META_FILE);
   }
 
   /** Немедленная запись реестра. Пустой реестр файл не создаёт. */
@@ -359,7 +364,8 @@ export default class NeuroStructurePlugin extends Plugin {
       spaces,
       indexFileName: this.settings.indexFileName,
       indexNaming: this.settings.indexNaming ?? 'folder',
-      hiddenFolders: this.settings.hiddenFolders,
+      // Папка конфигурации настраивается пользователем и не обязана быть `.obsidian`.
+      hiddenFolders: [...new Set([this.app.vault.configDir, ...this.settings.hiddenFolders])],
       exceptions: this.settings.exceptions,
     };
   }
@@ -554,7 +560,7 @@ export default class NeuroStructurePlugin extends Plugin {
       }
     }
     if (taken.length > 0) {
-      console.info('[neuro-structure] расширения заняты другим плагином:', taken.join(', '));
+      console.debug('[neuro-structure] расширения заняты другим плагином:', taken.join(', '));
     }
   }
 
@@ -566,6 +572,11 @@ export default class NeuroStructurePlugin extends Plugin {
    * через `around`: Obsidian снимет патч на выгрузке, и родное поведение
    * вернётся само. Настройка позволяет отключить перехват.
    */
+  /** Стоит ли патч на «Создать новую заметку» — настройкам нужно знать честно. */
+  newNotePatched(): boolean {
+    return this.newNoteIntercepted;
+  }
+
   private interceptNewNoteCommand(): void {
     if (!this.settings.interceptNewNote) return;
     // `app.commands` не описан в публичных типах, хотя есть всегда.
@@ -575,6 +586,7 @@ export default class NeuroStructurePlugin extends Plugin {
     const command = registry?.['file-explorer:new-file'];
     if (!command || typeof command.callback !== 'function') return;
 
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- внутри патча свой this
     const plugin = this;
     this.register(
       around(command as Record<string, unknown>, {
@@ -588,6 +600,7 @@ export default class NeuroStructurePlugin extends Plugin {
         },
       }),
     );
+    this.newNoteIntercepted = true;
   }
 
   /**
@@ -634,7 +647,7 @@ export default class NeuroStructurePlugin extends Plugin {
     // `tags:` во frontmatter бывает и списком, и строкой «a, b», и строкой
     // «[a, b]» — YAML разбирают по-разному, а пользователю нужен просто тег.
     for (const key of ['tags', 'tag']) {
-      const raw = cache.frontmatter?.[key];
+      const raw: unknown = cache.frontmatter?.[key];
       if (typeof raw === 'string') for (const t of raw.split(/[,\s]+/)) add(out, t);
       if (Array.isArray(raw)) for (const t of raw) if (typeof t === 'string') add(out, t);
     }
@@ -824,7 +837,16 @@ export default class NeuroStructurePlugin extends Plugin {
 
   requestRender(): void {
     for (const view of this.views()) view.requestRender();
-    for (const view of this.readViews()) void view.refresh();
+    /*
+     * Читалка пересобирает весь документ через MarkdownRenderer — дебаунсим,
+     * чтобы серия файловых событий (импорт, reorder) не запускала полную
+     * пересборку на каждое из них. У дерева свой дебаунс внутри requestRender.
+     */
+    if (this.readerRefreshTimer !== null) window.clearTimeout(this.readerRefreshTimer);
+    this.readerRefreshTimer = window.setTimeout(() => {
+      this.readerRefreshTimer = null;
+      for (const view of this.readViews()) void view.refresh();
+    }, 150);
   }
 
   async activateView(): Promise<void> {
@@ -855,8 +877,21 @@ export default class NeuroStructurePlugin extends Plugin {
   rebuildIndex(): void {
     void this.reloadSpaces().then(() => {
       this.index.rebuild();
+      this.pruneMeta();
       this.requestRender();
     });
+  }
+
+  /**
+   * Чистка реестра от записей, чьих путей больше нет: файлы могли удалить при
+   * выключенном плагине или через системную корзину, и записи копились вечно.
+   * Дот-пути не трогаем — vault их не видит, а метки скрытых файлов легальны.
+   */
+  private pruneMeta(): void {
+    const removed = this.meta.prune(
+      (path) => isDotted(path) || this.app.vault.getAbstractFileByPath(path) !== null,
+    );
+    if (removed > 0) this.scheduleMetaSave();
   }
 
   // ────────────────────────────── команды ──────────────────────────────
@@ -1286,10 +1321,10 @@ export default class NeuroStructurePlugin extends Plugin {
     if (!parent) return this.createAtSpaceRoot(spacePath, kind);
 
     const schema = this.index.schemaFor(spacePath);
-    const childType = parent ? schema.allowedChildType(parent.typeName) : schema.typeNameAt(0);
+    const childType = schema.allowedChildType(parent.typeName);
     if (!childType) {
       new Notice(
-        `«${schema.level(parent!.typeName)?.label ?? parent!.typeName}» не может иметь детей по схеме`,
+        `«${schema.level(parent.typeName)?.label ?? parent.typeName}» не может иметь детей по схеме`,
         5000,
       );
       return;
@@ -1298,9 +1333,7 @@ export default class NeuroStructurePlugin extends Plugin {
     const kinds = level?.allowedKinds ?? ['note'];
 
     const answer = await askCreate(this.app, {
-      location: parent
-        ? this.index.breadcrumbs(parent.uid).map((n) => n.title).join(' › ')
-        : spacePath,
+      location: this.index.breadcrumbs(parent.uid).map((n) => n.title).join(' › '),
       levelIcon: level?.icon ?? 'file-text',
       allowed: allowedForKind(kind, kinds, schema.allowedChildType(childType) !== null),
       previewPath: (draft) => this.previewPath(spacePath, parent, draft),
@@ -1309,27 +1342,11 @@ export default class NeuroStructurePlugin extends Plugin {
     if (!answer) return;
 
     if (answer.what === 'folder') {
-      if (parent) {
-        return this.createFolderUnder(parent, answer.title, answer.icon, answer.description, answer.label);
-      }
-      await this.runOp(
-        () =>
-          createStorageFolder(this.ops(), spacePath, answer.title, {
-            icon: answer.icon ?? null,
-            description: answer.description ?? null,
-            label: answer.label ?? null,
-            titleColor: answer.titleColor ?? null,
-            labelOwn: answer.labelOwn ? true : null,
-          }),
-        `Создана папка «${answer.title}»`,
-      );
-      return;
+      return this.createFolderUnder(parent, answer.title, answer.icon, answer.description, answer.label);
     }
 
     await this.runOp(async () => {
-      const created = parent
-        ? await createChild(this.ops(), parent, toSpec(answer))
-        : await createRoot(this.ops(), spacePath, toSpec(answer));
+      const created = await createChild(this.ops(), parent, toSpec(answer));
       // «Узел» отличается от «Документа» ровно одним: своей папкой сразу,
       // а не тогда, когда в него что-нибудь положат.
       const node = answer.what === 'node' ? await promote(this.ops(), created) : created;
@@ -1681,7 +1698,7 @@ export default class NeuroStructurePlugin extends Plugin {
 
     await this.runOp(
       () => patchFolder(this.ops(), scope, { sort: mode }),
-      mode ? `Порядок: ${sortLabel(mode as never)}` : 'Порядок как по умолчанию',
+      mode && isSortMode(mode) ? `Порядок: ${sortLabel(mode)}` : 'Порядок как по умолчанию',
     );
     this.requestRender();
   }
@@ -1902,7 +1919,7 @@ export default class NeuroStructurePlugin extends Plugin {
         icon: storage?.icon ?? meta?.icon,
         label: storage?.label ?? meta?.label,
         titleColor: storage?.titleColor ?? meta?.titleColor,
-        labelOwn: (storage?.labelOwn ?? meta?.labelOwn === 'true') === true,
+        labelOwn: (storage?.labelOwn ?? (meta?.labelOwn === 'true')) === true,
       },
     });
     if (!answer) return;
@@ -1961,7 +1978,9 @@ export default class NeuroStructurePlugin extends Plugin {
     if (!confirmed) return 0;
 
     const moved = await trashItems(this.ops(), items);
-    for (const item of moved) this.meta.remove(normalizePath(item.from));
+    // По префиксу и только после снимка в `TrashedItem`: отмена вернёт файлы
+    // вместе с метками, иконками и описаниями — и своих, и вложенных.
+    for (const item of moved) this.meta.removeSubtree(normalizePath(item.from));
 
     await this.persist();
     this.index.rebuild();
@@ -2020,7 +2039,16 @@ export default class NeuroStructurePlugin extends Plugin {
     this.undoStack.push(label, async () => {
       const item = this.app.vault.getAbstractFileByPath(normalizePath(to));
       if (!item) throw new NsError('FILE_NOT_FOUND', to);
-      await this.lock.withSuppressed(() => this.app.fileManager.renameFile(item, from));
+      if (item instanceof TFolder && this.index.containerFile(normalizePath(to))) {
+        /*
+         * Папка-узел: файл-контейнер обязан ехать вместе с папкой («сперва
+         * файл, потом папка»). Голый renameFile оставлял внутри файл с новым
+         * именем — папка переставала быть контейнером, узел исчезал из дерева.
+         */
+        await renameFolderNode(this.ops(), normalizePath(to), from);
+      } else {
+        await this.lock.withSuppressed(() => this.app.fileManager.renameFile(item, from));
+      }
       this.index.touch(to);
       this.index.touch(from);
       this.index.rebuild();
@@ -2063,9 +2091,12 @@ export default class NeuroStructurePlugin extends Plugin {
       return;
     }
     await this.runOp(async () => {
-      await this.app.fileManager.renameFile(item, dest);
+      // Как и все свои записи — под подавлением: иначе guard принимает
+      // собственное переименование за чужое и гонит его через onMoved.
+      await this.lock.withSuppressed(() => this.app.fileManager.renameFile(item, dest));
       this.rememberMove(`Переименование «${basename(path)}»`, normalizePath(path), normalizePath(dest));
       this.index.touch(dirname(path));
+      this.index.touch(normalizePath(dest));
       return dest;
     }, '');
   }
@@ -2195,7 +2226,7 @@ export default class NeuroStructurePlugin extends Plugin {
     if (!opts.forceEditor) {
       for (const view of this.readViews()) {
         if (view.contains(path)) {
-          this.app.workspace.revealLeaf(view.leaf);
+          await this.app.workspace.revealLeaf(view.leaf);
           view.scrollTo(path);
           return;
         }

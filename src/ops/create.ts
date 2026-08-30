@@ -236,7 +236,7 @@ export async function createRoot(ctx: OpsContext, spacePath: string, spec: NodeS
   const rootType = schema.typeNameAt(0);
   if (!schema.kindAllowed(rootType, kind)) throw new NsError('KIND_NOT_ALLOWED', `${rootType}/${kind}`);
 
-  await ensureFolder(ctx.app, spacePath);
+  await ctx.lock.withSuppressed(() => ensureFolder(ctx.app, spacePath));
   const order = nextOrder(ctx.index.roots().filter((r) => r.spacePath === normalizePath(spacePath)));
   const numberPrefix = space ? space.numberPrefix : ctx.settings.numberPrefix;
   const name = childFileName(title, order, numberPrefix);
@@ -303,6 +303,8 @@ export async function createRoot(ctx: OpsContext, spacePath: string, spec: NodeS
         form,
         description,
         label,
+        titleColor,
+        labelOwn,
       }),
     );
   });

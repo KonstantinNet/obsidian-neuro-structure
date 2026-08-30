@@ -33,17 +33,17 @@ export class VaultGuard {
     private hooks: GuardHooks,
   ) {}
 
-  private get mode() {
-    return (path: string) => this.index.modeFor(path);
-  }
-
   /** Событие `rename` — самое опасное: им реализуется и перемещение, и переименование. */
   async onMoved(file: TAbstractFile, oldPath: string): Promise<void> {
     this.index.touch(oldPath);
     this.index.touch(file.path);
-    await this.reconcileCanvasMeta(file, oldPath);
 
-    const mode = this.mode(file.path);
+    /*
+     * Строгость — по НОВОМУ пути. Вынос файла из пространства наружу — легальный
+     * способ вывести его из-под схемы: пространство от потери узла не ломается,
+     * а возвращать файл, который человек сознательно забрал, guard не вправе.
+     */
+    const mode = this.index.modeFor(file.path);
     if (mode === 'off') {
       this.hooks.requestRender();
       return;
@@ -62,7 +62,7 @@ export class VaultGuard {
 
   async onCreated(file: TAbstractFile): Promise<void> {
     this.index.touch(file.path);
-    const mode = this.mode(file.path);
+    const mode = this.index.modeFor(file.path);
     if (mode !== 'off') {
       for (const verdict of this.inspect(file.path)) {
         await this.react(verdict, mode, null);
@@ -73,7 +73,9 @@ export class VaultGuard {
 
   async onDeleted(file: TAbstractFile): Promise<void> {
     this.index.touch(dirname(file.path));
-    this.ctx.meta.remove(normalizePath(file.path));
+    // По префиксу, а не по точному пути: у удалённой папки в реестре остались бы
+    // висеть записи всех вложенных путей — навсегда, их некому больше чистить.
+    this.ctx.meta.removeSubtree(normalizePath(file.path));
     this.hooks.requestRender();
   }
 
@@ -85,7 +87,13 @@ export class VaultGuard {
     const p = normalizePath(path);
     const out: GuardVerdict[] = [];
 
-    const node = this.index.byFilePath(p) ?? this.index.byFilePath(joinPath(p, this.ctx.settings.indexFileName));
+    /*
+     * Для папки узел ищем через `containerFile`, а не по собранному имени:
+     * при соглашении «файл по папке» (умолчание) контейнер называется не
+     * `_index.md`, и жёсткое имя оставляло перенос папки-узла вовсе без проверок.
+     */
+    const container = this.index.containerFile(p);
+    const node = this.index.byFilePath(p) ?? (container ? this.index.byFilePath(container) : null);
     if (node) {
       for (const v of node.violations) {
         out.push({ violation: v, fix: this.fixFor(v), path: v.path ?? node.path });
@@ -175,7 +183,14 @@ export class VaultGuard {
 
     // strict — спрашиваем.
     const answer = await this.hooks.askUser(verdict);
-    if (answer === 'revert' && oldPath) {
+    if (answer === 'revert') {
+      // Нарушение пришло от создания — прежнего пути нет и откатывать нечего.
+      // Журналим честно, а не как «пользователь оставил как есть».
+      if (!oldPath) {
+        new Notice('Откат невозможен: объект только что создан', 6000);
+        await this.hooks.journal(journalLine('detect', verdict, 'откат невозможен: нет прежнего пути'));
+        return;
+      }
       if (await this.tryRevert(verdict, oldPath)) return;
       new Notice('Откат невозможен: прежний путь занят', 6000);
       return;
@@ -195,7 +210,21 @@ export class VaultGuard {
 
   private async tryRevert(verdict: GuardVerdict, oldPath: string): Promise<boolean> {
     try {
-      await revertMove(this.ctx, verdict.path, oldPath);
+      const node = this.index.byFilePath(normalizePath(verdict.path));
+      if (node?.folderPath) {
+        /*
+         * Узел-контейнер: событие rename принесло старый путь ПАПКИ, а вердикт —
+         * путь файла-узла внутри неё. Откатывается папка, и только через
+         * `renameFolderNode` («сперва файл, потом папка»): прямой renameFile
+         * файла в путь папки оставил бы папку без контейнера, а файл — без
+         * расширения.
+         */
+        if (this.ctx.app.vault.getAbstractFileByPath(normalizePath(oldPath))) return false;
+        const { renameFolderNode } = await import('../ops/container-name');
+        await renameFolderNode(this.ctx, node.folderPath, oldPath);
+      } else {
+        await revertMove(this.ctx, verdict.path, oldPath);
+      }
       new Notice(`Neuro Structure вернул файл на прежнее место:\n${oldPath}`, 6000);
       await this.hooks.journal(journalLine('revert', verdict, `возвращено в ${oldPath}`));
       return true;
@@ -258,17 +287,5 @@ export class VaultGuard {
     await this.ctx.lock.withSuppressed(() => renameRaw(adapter, source, dest));
     new Notice(`Перенесено в ${atticDir}`, 6000);
     await this.hooks.journal(journalLine('attic', verdict, dest));
-  }
-
-  /**
-   * Метаданные ходят за файлом при переименовании (§4.2).
-   *
-   * Раньше это умели только канвасы, из-за чего переименование папки теряло
-   * её метку, иконку и uid. Теперь переезд общий — одна операция на реестр.
-   */
-  private async reconcileCanvasMeta(file: TAbstractFile, oldPath: string): Promise<void> {
-    if (this.ctx.meta.remap(normalizePath(oldPath), normalizePath(file.path))) {
-      await this.ctx.persist();
-    }
   }
 }

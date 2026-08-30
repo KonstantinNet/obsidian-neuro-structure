@@ -1,18 +1,20 @@
 {
   "name": "obsidian-neuro-structure",
-  "version": "0.1.0",
+  "version": "0.3.4",
   "description": "Neuro Structure — типизированная иерархия «Книга ➔ Глава ➔ Тема» для Obsidian",
   "main": "main.js",
   "type": "module",
   "scripts": {
     "dev": "node esbuild.config.mjs",
-    "build": "tsc --noEmit -p tsconfig.json && node esbuild.config.mjs production && node scripts/check-bundle.mjs",
+    "build": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.tests.json && node esbuild.config.mjs production && node scripts/check-bundle.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.tests.json",
     "check:bundle": "node scripts/check-bundle.mjs",
     "e2e:helpers": "node scripts/obsidian-drive.mjs scripts/e2e-helpers.js",
-    "e2e": "node scripts/obsidian-drive.mjs scripts/e2e-checklist.js"
+    "e2e": "node scripts/obsidian-drive.mjs scripts/e2e-checklist.js",
+    "version": "node scripts/version-bump.mjs",
+    "lint": "eslint src"
   },
   "keywords": [
     "obsidian",
@@ -27,12 +29,15 @@
     "builtin-modules": "^4.0.0",
     "esbuild": "^0.24.2",
     "esbuild-svelte": "^0.9.0",
+    "eslint": "^9.39.5",
+    "eslint-plugin-obsidianmd": "^0.4.2",
     "js-yaml": "^4.1.0",
     "obsidian": "^1.7.2",
     "svelte": "^5.16.0",
     "svelte-preprocess": "^6.0.3",
     "tslib": "^2.8.1",
     "typescript": "^5.7.2",
+    "typescript-eslint": "^8.68.0",
     "vitest": "^2.1.8"
   },
   "dependencies": {

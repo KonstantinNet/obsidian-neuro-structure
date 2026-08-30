@@ -40,9 +40,20 @@ export function reorderList(uids: string[], uid: string, delta: number): string[
 }
 
 /** Имя с новым числовым префиксом. Старый префикс, если был, заменяется. */
-export function withNumberPrefix(name: string, order: number, enabled: boolean): string {
+export function withNumberPrefix(name: string, order: number, enabled: boolean, width = 2): string {
   const clean = stripNumberPrefix(name);
-  return enabled ? `${pad(order)} ${clean}` : clean;
+  return enabled ? `${pad(order, width)} ${clean}` : clean;
+}
+
+/**
+ * Ширина префикса для набора порядков. Единая на всех соседей: иначе с
+ * десятого ребёнка `100` лексикографически вставал между `10` и `20`,
+ * и порядок на диске переставал совпадать с `ns-order`.
+ */
+function prefixWidth(orders: Iterable<number>): number {
+  let max = 0;
+  for (const o of orders) max = Math.max(max, o);
+  return Math.max(2, String(Math.max(0, Math.floor(max))).length);
 }
 
 /**
@@ -53,6 +64,7 @@ export async function applyOrder(ctx: OpsContext, parent: HNode, orderedUids: st
   const orders = renumber(orderedUids);
   const space = ctx.index.spaceFor(parent.path);
   const numberPrefix = space ? space.numberPrefix : ctx.settings.numberPrefix;
+  const width = prefixWidth(orders.values());
 
   await ctx.lock.withSuppressed(async () => {
     for (const uid of orderedUids) {
@@ -69,7 +81,7 @@ export async function applyOrder(ctx: OpsContext, parent: HNode, orderedUids: st
         ctx.meta.patch(node.path, { uid: ctx.meta.get(node.path)?.uid ?? node.uid, order });
       }
 
-      if (numberPrefix) await renameWithPrefix(ctx, node, order);
+      if (numberPrefix) await renameWithPrefix(ctx, node, order, width);
     }
   });
 
@@ -77,12 +89,12 @@ export async function applyOrder(ctx: OpsContext, parent: HNode, orderedUids: st
   ctx.index.touch(parent.folderPath ?? parent.path);
 }
 
-async function renameWithPrefix(ctx: OpsContext, node: HNode, order: number): Promise<void> {
+async function renameWithPrefix(ctx: OpsContext, node: HNode, order: number, width: number): Promise<void> {
   // Контейнер переименовывается по папке, лист — по файлу.
   const targetPath = node.folderPath ?? node.path;
   const dir = dirname(targetPath);
   const current = basename(targetPath);
-  const next = withNumberPrefix(current, order, true);
+  const next = withNumberPrefix(current, order, true, width);
   if (current === next) return;
   const dest = joinPath(dir, next);
   if (ctx.app.vault.getAbstractFileByPath(dest)) return; // занято — молча пропускаем
@@ -93,6 +105,9 @@ async function renameWithPrefix(ctx: OpsContext, node: HNode, order: number): Pr
     return;
   }
   await ctx.app.fileManager.renameFile(getFile(ctx.app, node.path), dest);
+  // Сразу после создания frontmatter ещё не разобран — подсказка едет за файлом,
+  // иначе узел по новому пути получил бы временный uid из пути (грабля uidHints).
+  ctx.index.moveUidHint(node.path, dest);
 }
 
 /**
@@ -160,6 +175,7 @@ async function applyRootOrder(ctx: OpsContext, spacePath: string, orderedUids: s
   const orders = renumber(orderedUids);
   const space = ctx.index.spaceFor(spacePath);
   const numberPrefix = space ? space.numberPrefix : ctx.settings.numberPrefix;
+  const width = prefixWidth(orders.values());
 
   await ctx.lock.withSuppressed(async () => {
     for (const uid of orderedUids) {
@@ -172,9 +188,11 @@ async function applyRootOrder(ctx: OpsContext, spacePath: string, orderedUids: s
           fm['ns-order'] = order;
         });
       } else {
-        ctx.meta.set(node.path, { uid: node.uid, order });
+        // `patch`, а не `set`: замена записи целиком стирала бы иконку,
+        // описание и метку корневого канваса при каждой перестановке.
+        ctx.meta.patch(node.path, { uid: ctx.meta.get(node.path)?.uid ?? node.uid, order });
       }
-      if (numberPrefix) await renameWithPrefix(ctx, node, order);
+      if (numberPrefix) await renameWithPrefix(ctx, node, order, width);
     }
   });
   await ctx.persist();

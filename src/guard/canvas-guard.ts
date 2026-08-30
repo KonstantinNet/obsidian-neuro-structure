@@ -23,7 +23,12 @@ export interface CanvasGuardHooks {
 export class CanvasGuard {
   private patched = false;
   private unpatch: (() => void) | null = null;
-  private readonly check: (file: TFile) => void;
+  /**
+   * Дебаунсер на каждый канвас отдельно: один общий таймер терял проверки —
+   * правки двух канвасов в пределах 500 мс валидировали только последний.
+   * Карта ограничена числом канвасов vault и живёт до выгрузки плагина.
+   */
+  private readonly checks = new Map<string, (file: TFile) => void>();
 
   constructor(
     private plugin: Plugin,
@@ -31,21 +36,24 @@ export class CanvasGuard {
     private index: HierarchyIndex,
     private lock: MutationLock,
     private hooks: CanvasGuardHooks,
-  ) {
-    // Дебаунс 500 мс: canvas пишется на каждый чих, валидировать каждый раз незачем.
-    this.check = debounce((file: TFile) => void this.validateCanvas(file), 500, true);
-  }
+  ) {}
 
   onModified(file: TFile): void {
     if (this.hooks.mode() === 'off') return;
     if (file.extension !== 'canvas') return;
     if (this.hooks.spaceMode(file.path) === 'off') return;
-    this.check(file);
+    let check = this.checks.get(file.path);
+    if (!check) {
+      // Дебаунс 500 мс: canvas пишется на каждый чих, валидировать каждый раз незачем.
+      check = debounce((f: TFile) => void this.validateCanvas(f), 500, true);
+      this.checks.set(file.path, check);
+    }
+    check(file);
   }
 
-  /** §9.2 — tier 1. */
-  async validateCanvas(file: TFile): Promise<void> {
-    if (this.hooks.mode() === 'off') return;
+  /** §9.2 — tier 1. Возвращает число убранных из канваса ссылок. */
+  async validateCanvas(file: TFile): Promise<number> {
+    if (this.hooks.mode() === 'off') return 0;
 
     let removed: string[] = [];
     let malformed = false;
@@ -63,14 +71,15 @@ export class CanvasGuard {
       }),
     );
 
-    if (malformed) return; // битый JSON не трогаем никогда
-    if (removed.length === 0) return;
+    if (malformed) return 0; // битый JSON не трогаем никогда
+    if (removed.length === 0) return 0;
 
     new Notice(`Нарушение иерархии — убрано из канваса:\n${removed.join('\n')}`, 6000);
     await this.hooks.journal(
       `${new Date().toISOString()}\tneuro-structure\tcanvas-fix\t${file.path}\t${removed.join(', ')}`,
     );
     await this.reloadOpenCanvas(file);
+    return removed.length;
   }
 
   /**
@@ -105,6 +114,7 @@ export class CanvasGuard {
     const canvas = (leaf?.view as unknown as { canvas?: Record<string, unknown> } | undefined)?.canvas;
     if (!canvas || typeof canvas['createFileNode'] !== 'function') return false; // feature detection
 
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- внутри патча свой this
     const guard = this;
     this.unpatch = around(Object.getPrototypeOf(canvas) as Record<string, unknown>, {
       createFileNode(old: unknown) {
@@ -145,10 +155,7 @@ export class CanvasGuard {
     const files = this.app.vault.getFiles().filter((f) => f.extension === 'canvas');
     for (const file of files) {
       if (this.hooks.spaceMode(normalizePath(file.path)) === 'off') continue;
-      const before = await this.app.vault.read(file);
-      await this.validateCanvas(file);
-      const after = await this.app.vault.read(file);
-      if (before !== after) fixed++;
+      if ((await this.validateCanvas(file)) > 0) fixed++;
     }
     return fixed;
   }

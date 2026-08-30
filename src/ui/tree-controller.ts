@@ -100,7 +100,7 @@ export class TreeController {
   private listeners = new Set<Listener>();
   private expandedNodes = new Set<string>();
   private expandedStorages = new Set<string>();
-  private renderTimer: ReturnType<typeof setTimeout> | null = null;
+  private renderTimer: number | null = null;
   private activePath: string | null = null;
   /**
    * Куда создаёт кнопка «+» в шапке. Без этого было неочевидно, что она
@@ -358,8 +358,8 @@ export class TreeController {
 
   /** Дебаунс рендера 50 мс — при массовых операциях перерисовываем один раз (§10.2). */
   requestRender(): void {
-    if (this.renderTimer) clearTimeout(this.renderTimer);
-    this.renderTimer = setTimeout(() => {
+    if (this.renderTimer) window.clearTimeout(this.renderTimer);
+    this.renderTimer = window.setTimeout(() => {
       this.renderTimer = null;
       const rows = this.buildRows();
       for (const l of this.listeners) l(rows, this.activePath);
@@ -368,7 +368,7 @@ export class TreeController {
 
   /** Немедленная перерисовка — для действий самого пользователя. */
   renderNow(): void {
-    if (this.renderTimer) clearTimeout(this.renderTimer);
+    if (this.renderTimer) window.clearTimeout(this.renderTimer);
     this.renderTimer = null;
     const rows = this.buildRows();
     for (const l of this.listeners) l(rows, this.activePath);
@@ -392,8 +392,9 @@ export class TreeController {
     return this.plugin.settings.sortMode ?? DEFAULT_SORT;
   }
 
-  /** Сортирует один общий список: узлы, папки и файлы вперемешку. */
   /**
+   * Сортирует один общий список: узлы, папки и файлы вперемешку.
+   *
    * `timePath` — путь, по которому берётся дата строки, если он отличается от
    * пути самой строки.
    *
@@ -416,7 +417,7 @@ export class TreeController {
         ctime: this.plugin.ctimeOf(item.timePath ?? item.path),
       })),
       this.sortFor(folderPath),
-    ) as unknown as T[];
+    );
   }
 
   /**
@@ -618,7 +619,7 @@ export class TreeController {
       ...this.colorsFor({
         label: known?.label ?? meta?.label,
         titleColor: known?.titleColor ?? meta?.titleColor,
-        labelOwn: known?.labelOwn ?? meta?.labelOwn === 'true',
+        labelOwn: known?.labelOwn ?? (meta?.labelOwn === 'true'),
       }),
     });
   }
@@ -729,9 +730,12 @@ export class TreeController {
     return new Set(this.marked);
   }
 
-  /** Строка и всё, что под ней, — по видимому дереву. */
-  private subtreeOf(path: string): string[] {
-    const rows = this.buildRows();
+  /**
+   * Строка и всё, что под ней, — по видимому дереву.
+   * `rows` можно передать снаружи: Shift-диапазон отмечает десятки строк, и
+   * пересобирать дерево для каждой из них — квадратично.
+   */
+  private subtreeOf(path: string, rows: Row[] = this.buildRows()): string[] {
     const start = rows.findIndex((r) => r.path === path);
     if (start === -1) return [path];
     const out = [rows[start].path];
@@ -741,8 +745,8 @@ export class TreeController {
     return out;
   }
 
-  private markSubtree(path: string): void {
-    for (const p of this.subtreeOf(path)) this.marked.add(p);
+  private markSubtree(path: string, rows?: Row[]): void {
+    for (const p of this.subtreeOf(path, rows)) this.marked.add(p);
   }
 
   /**
@@ -800,13 +804,14 @@ export class TreeController {
       return true;
     }
 
-    const rows = this.buildRows().map((r) => r.path);
-    const from = rows.indexOf(this.markAnchor ?? path);
-    const to = rows.indexOf(path);
+    const rows = this.buildRows();
+    const paths = rows.map((r) => r.path);
+    const from = paths.indexOf(this.markAnchor ?? path);
+    const to = paths.indexOf(path);
     if (from === -1 || to === -1) {
-      this.markSubtree(path);
+      this.markSubtree(path, rows);
     } else {
-      for (let i = Math.min(from, to); i <= Math.max(from, to); i++) this.markSubtree(rows[i]);
+      for (let i = Math.min(from, to); i <= Math.max(from, to); i++) this.markSubtree(paths[i], rows);
     }
     this.renderNow();
     return true;
@@ -848,8 +853,8 @@ export class TreeController {
      * Backspace — в дереве ему всё равно нечего больше делать.
      *
      * С модификатором (Cmd/Ctrl+Backspace) сюда ничего не дойдёт: такие
-     * сочетания Obsidian разбирает своим keymap раньше. Для них заведена
-     * команда «Удалить выделенное» — она же видна в настройках горячих клавиш.
+     * сочетания Obsidian разбирает своим keymap раньше. Их ловит `Scope`
+     * панели (см. HierarchyView) — он активен, только пока работа идёт в ней.
      */
     if (event.key === 'Delete' || (event.key === 'Backspace' && !event.metaKey && !event.ctrlKey)) {
       event.preventDefault();

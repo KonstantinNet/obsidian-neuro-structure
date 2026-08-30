@@ -16,9 +16,12 @@ export const VIOLATION_LABELS: Record<ViolationCode, string> = {
   CANVAS_ANCESTOR_REF: 'Канвас содержит своего предка',
 };
 
-/** Что предлагаем сделать в модалке строгого режима (§8.3). */
+/**
+ * Что предлагаем сделать в модалке строгого режима (§8.3).
+ * Откат на прежнее место здесь не вариант: он идёт отдельной веткой через
+ * `oldPath` события rename, а не через автофикс.
+ */
 export type FixKind =
-  | { type: 'revert'; toPath: string } // вернуть на прежнее место
   | { type: 'create-index' } // превратить папку в узел
   | { type: 'sync-frontmatter' } // починить зеркало ns-parent/ns-type
   | { type: 'move-to-attic' } // унести в .neuro/attic/conflicts/

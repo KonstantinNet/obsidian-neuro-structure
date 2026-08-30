@@ -18,7 +18,14 @@ export function frontmatterBlock(fields: Record<string, FrontmatterValue | undef
 
 function formatScalar(value: FrontmatterValue): string {
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  const needsQuotes = /^[\s>|&*!%@`'"[{#-]|[:#]\s|\s$|^$/.test(value) || /^(true|false|null|~|\d+(\.\d+)?)$/i.test(value);
+  /*
+   * Помимо очевидных спецсимволов в начале: ` #` посреди значения начинает
+   * YAML-комментарий (обрезал бы описание молча), а `:` в конце ломает разбор
+   * всего блока — узел терял uid, и дети получали каскад PARENT_MISMATCH.
+   */
+  const needsQuotes =
+    /^[\s>|&*!%@`'"[{#-]|[:#]\s|\s#|:$|\s$|^$/.test(value) ||
+    /^(true|false|null|~|\d+(\.\d+)?)$/i.test(value);
   return needsQuotes ? JSON.stringify(value) : value;
 }
 

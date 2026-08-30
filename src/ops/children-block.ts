@@ -56,6 +56,8 @@ export async function refreshSubtreeChildrenBlocks(ctx: OpsContext, root: HNode)
   await walk(root);
   // Родители выше тоже могли получить нового ребёнка.
   for (const ancestor of ctx.index.ancestors(root.uid)) {
-    await regenerateChildrenBlock(ctx, ancestor).catch(() => undefined);
+    await regenerateChildrenBlock(ctx, ancestor).catch((err) => {
+      console.error('[neuro-structure] не удалось обновить оглавление', ancestor.path, err);
+    });
   }
 }

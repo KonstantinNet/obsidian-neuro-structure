@@ -97,7 +97,7 @@ describe('CanvasGuard tier 1', () => {
     const h = harness();
     const broken = '{"nodes": [{"id":"a","type":"file","file":"K/Книга/_index';
     h.app.files.set(SELF, broken);
-    await expect(h.guard.validateCanvas(h.file)).resolves.toBeUndefined();
+    await expect(h.guard.validateCanvas(h.file)).resolves.toBe(0);
     expect(h.app.files.get(SELF)).toBe(broken);
     expect(h.journal).toEqual([]);
   });
