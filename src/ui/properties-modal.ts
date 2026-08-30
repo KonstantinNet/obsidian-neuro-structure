@@ -6,9 +6,9 @@
  * Здесь всё сразу и с предпросмотром — видно, как строка будет выглядеть.
  */
 import { App, Modal, setIcon } from 'obsidian';
-import { LABEL_COLORS, effectiveLabel, labelColor, labelTitle } from '../model/labels';
+import { effectiveLabel, labelColor } from '../model/labels';
 import { pickIcon } from './icon-picker';
-import { QUICK_ICONS } from './create-modal';
+import { colorStrip, quickIconGrid, type ColorStripHandle, type IconGridHandle } from './color-strip';
 
 export interface PropertiesValue {
   /** Имя без расширения; `null` — переименование для этого объекта недоступно. */
@@ -44,9 +44,9 @@ class PropertiesModal extends Modal {
   private previewIcon!: HTMLElement;
   private previewTitle!: HTMLElement;
   private previewDot!: HTMLElement;
-  private labelCells: { name: string | undefined; el: HTMLElement }[] = [];
-  private titleCells: { name: string | undefined; el: HTMLElement }[] = [];
-  private quickCells: { id: string; el: HTMLElement }[] = [];
+  private labelStrip!: ColorStripHandle;
+  private titleStrip!: ColorStripHandle;
+  private iconGrid!: IconGridHandle;
   private ownRow!: HTMLElement;
   private ownToggle!: HTMLInputElement;
 
@@ -133,60 +133,24 @@ class PropertiesModal extends Modal {
       this.refresh();
     };
 
-    const grid = row.createDiv({ cls: 'ns-icon-grid ns-icon-grid-compact' });
-    this.quickCells = [];
-    for (const id of QUICK_ICONS) {
-      const cell = grid.createDiv({ cls: 'ns-icon-cell', attr: { title: id } });
-      cell.tabIndex = 0;
-      setIcon(cell.createSpan({ cls: 'ns-icon-cell-glyph' }), id);
-      // Повторный клик снимает выбор — возвращается иконка по умолчанию.
-      cell.onclick = () => {
-        this.value.icon = this.value.icon === id ? undefined : id;
-        this.refresh();
-      };
-      this.quickCells.push({ id, el: cell });
-    }
+    // Повторный клик снимает выбор — возвращается иконка по умолчанию.
+    this.iconGrid = quickIconGrid(row, (id) => {
+      this.value.icon = this.value.icon === id ? undefined : id;
+      this.refresh();
+    });
   }
 
   /** Оба ряда цветов устроены одинаково, различается только назначение. */
   private renderColors(parent: HTMLElement, label: string, which: 'title' | 'label'): void {
     const row = parent.createDiv({ cls: 'ns-create-row' });
-    const head = row.createDiv({ cls: 'ns-create-icons-head' });
-    head.createEl('label', { cls: 'ns-create-label', text: label });
-    const name = head.createDiv({ cls: 'ns-create-preview' });
-
-    const strip = row.createDiv({ cls: 'ns-label-strip' });
-    const none = strip.createDiv({ cls: 'ns-label-dot ns-label-none', attr: { title: 'Без цвета' } });
-    none.tabIndex = 0;
-    setIcon(none, 'ban');
-    const cells: { name: string | undefined; el: HTMLElement }[] = [{ name: undefined, el: none }];
-
-    for (const color of LABEL_COLORS) {
-      const dot = strip.createDiv({ cls: 'ns-label-dot', attr: { title: color.title } });
-      dot.tabIndex = 0;
-      dot.style.setProperty('--ns-label', color.token);
-      cells.push({ name: color.name, el: dot });
-    }
-
-    for (const cell of cells) {
-      const choose = () => {
-        if (which === 'title') this.value.titleColor = cell.name;
-        else this.value.label = cell.name;
-        name.setText(labelTitle(cell.name));
-        this.refresh();
-      };
-      cell.el.onclick = choose;
-      cell.el.onkeydown = (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          choose();
-        }
-      };
-    }
-
-    if (which === 'title') this.titleCells = cells;
-    else this.labelCells = cells;
-    name.setText(labelTitle(which === 'title' ? this.value.titleColor : this.value.label));
+    const initial = which === 'title' ? this.value.titleColor : this.value.label;
+    const handle = colorStrip(row, label, initial, (name) => {
+      if (which === 'title') this.value.titleColor = name;
+      else this.value.label = name;
+      this.refresh();
+    });
+    if (which === 'title') this.titleStrip = handle;
+    else this.labelStrip = handle;
   }
 
   /**
@@ -232,9 +196,9 @@ class PropertiesModal extends Modal {
     this.previewDot.toggleClass('ns-hidden', !dotToken);
     if (dotToken) this.previewDot.style.setProperty('--ns-label', dotToken);
 
-    for (const c of this.titleCells) c.el.toggleClass('ns-label-dot-current', c.name === this.value.titleColor);
-    for (const c of this.labelCells) c.el.toggleClass('ns-label-dot-current', c.name === this.value.label);
-    for (const c of this.quickCells) c.el.toggleClass('ns-icon-cell-current', c.id === this.value.icon);
+    this.titleStrip.setCurrent(this.value.titleColor);
+    this.labelStrip.setCurrent(this.value.label);
+    this.iconGrid.setCurrent(this.value.icon);
 
     this.ownRow.toggleClass('ns-hidden', !(this.value.titleColor && this.value.label));
   }

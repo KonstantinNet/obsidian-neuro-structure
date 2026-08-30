@@ -25,27 +25,7 @@ import {
   type DocFormName,
 } from '../model/forms';
 import { defaultIconLabel, pickIcon } from './icon-picker';
-import { LABEL_COLORS, labelTitle } from '../model/labels';
-
-/**
- * Быстрый ряд под полем имени. Подобран нарочно разнородным, по одной штуке
- * из каждой смысловой группы: если взять первые двенадцать из общего каталога,
- * весь ряд окажется вариациями документа, и смысл быстрого выбора пропадёт.
- */
-export const QUICK_ICONS = [
-  'book',
-  'book-open',
-  'library',
-  'notebook',
-  'file-text',
-  'list-checks',
-  'folder',
-  'layout-dashboard',
-  'code',
-  'brain',
-  'lightbulb',
-  'star',
-];
+import { colorStrip, quickIconGrid, type ColorStripHandle, type IconGridHandle } from './color-strip';
 
 export interface CreateResult {
   what: CreateKind;
@@ -110,8 +90,8 @@ export class CreateModal extends Modal {
   private labelRow!: HTMLElement;
   private ownRow!: HTMLElement;
   private ownToggle!: HTMLInputElement;
-  private titleCells: { name: string | undefined; el: HTMLElement }[] = [];
-  private labelCells: { name: string | undefined; el: HTMLElement }[] = [];
+  private titleStrip!: ColorStripHandle;
+  private labelStrip!: ColorStripHandle;
   private titleColor: string | undefined;
   private labelOwn = false;
   private descriptionRow!: HTMLElement;
@@ -119,7 +99,7 @@ export class CreateModal extends Modal {
   private pathEl!: HTMLElement;
   private previewEl!: HTMLElement;
   private createBtn!: HTMLButtonElement;
-  private quickCells: { id: string; el: HTMLElement }[] = [];
+  private iconGrid!: IconGridHandle;
 
   constructor(
     app: App,
@@ -287,11 +267,13 @@ export class CreateModal extends Modal {
     const row = parent.createDiv({ cls: 'ns-create-row' });
     this.labelRow = row;
 
-    this.titleCells = this.colorStrip(row, 'Цвет названия — необязательно', (name) => {
+    this.titleStrip = colorStrip(row, 'Цвет названия — необязательно', undefined, (name) => {
       this.titleColor = name;
+      this.refresh();
     });
-    this.labelCells = this.colorStrip(row, 'Метка — необязательно', (name) => {
+    this.labelStrip = colorStrip(row, 'Метка — необязательно', undefined, (name) => {
       this.label = name;
+      this.refresh();
     });
 
     const own = row.createDiv({ cls: 'ns-props-own' });
@@ -305,47 +287,6 @@ export class CreateModal extends Modal {
     });
   }
 
-  /** Один ряд из восьми цветов темы плюс «без цвета». */
-  private colorStrip(
-    parent: HTMLElement,
-    label: string,
-    onPick: (name: string | undefined) => void,
-  ): { name: string | undefined; el: HTMLElement }[] {
-    const head = parent.createDiv({ cls: 'ns-create-icons-head' });
-    head.createEl('label', { cls: 'ns-create-label', text: label });
-    const nameEl = head.createDiv({ cls: 'ns-create-preview', text: labelTitle(undefined) });
-
-    const strip = parent.createDiv({ cls: 'ns-label-strip' });
-    const none = strip.createDiv({ cls: 'ns-label-dot ns-label-none', attr: { title: 'Без цвета' } });
-    none.tabIndex = 0;
-    setIcon(none, 'ban');
-    const cells: { name: string | undefined; el: HTMLElement }[] = [{ name: undefined, el: none }];
-
-    for (const color of LABEL_COLORS) {
-      const dot = strip.createDiv({ cls: 'ns-label-dot', attr: { title: color.title } });
-      dot.tabIndex = 0;
-      dot.style.setProperty('--ns-label', color.token);
-      cells.push({ name: color.name, el: dot });
-    }
-
-    for (const cell of cells) {
-      const choose = () => {
-        onPick(cell.name);
-        nameEl.setText(labelTitle(cell.name));
-        this.refresh();
-      };
-      cell.el.onclick = choose;
-      cell.el.onkeydown = (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          choose();
-        }
-      };
-    }
-    none.addClass('ns-label-dot-current');
-    return cells;
-  }
-
   private renderIcons(parent: HTMLElement): void {
     const row = parent.createDiv({ cls: 'ns-create-row' });
     this.iconRow = row;
@@ -356,25 +297,10 @@ export class CreateModal extends Modal {
     this.previewEl = head.createDiv({ cls: 'ns-create-preview' });
     const box = row.createDiv({ cls: 'ns-create-icons' });
 
-    const grid = box.createDiv({ cls: 'ns-icon-grid ns-icon-grid-compact' });
-    this.quickCells = [];
-    for (const id of QUICK_ICONS) {
-      const cell = grid.createDiv({ cls: 'ns-icon-cell', attr: { title: id } });
-      cell.tabIndex = 0;
-      setIcon(cell.createSpan({ cls: 'ns-icon-cell-glyph' }), id);
-      const choose = () => {
-        this.icon = this.icon === id ? undefined : id; // повторный клик снимает выбор
-        this.refresh();
-      };
-      cell.onclick = choose;
-      cell.onkeydown = (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          choose();
-        }
-      };
-      this.quickCells.push({ id, el: cell });
-    }
+    this.iconGrid = quickIconGrid(box, (id) => {
+      this.icon = this.icon === id ? undefined : id; // повторный клик снимает выбор
+      this.refresh();
+    });
 
     const more = box.createEl('button', { cls: 'ns-create-more', text: 'Все иконки…' });
     more.onclick = async () => {
@@ -424,9 +350,9 @@ export class CreateModal extends Modal {
     this.previewEl.createSpan({
       text: this.icon ? `Иконка: ${this.icon}` : `Иконка по умолчанию для ${this.defaultLabel()}`,
     });
-    for (const cell of this.quickCells) cell.el.toggleClass('ns-icon-cell-current', cell.id === this.icon);
-    for (const c of this.titleCells) c.el.toggleClass('ns-label-dot-current', c.name === this.titleColor);
-    for (const c of this.labelCells) c.el.toggleClass('ns-label-dot-current', c.name === this.label);
+    this.iconGrid.setCurrent(this.icon);
+    this.titleStrip.setCurrent(this.titleColor);
+    this.labelStrip.setCurrent(this.label);
     // Галочка появляется, только когда есть о чём спрашивать: и цвет, и метка.
     this.ownRow.toggleClass('ns-hidden', !(this.titleColor && this.label));
     this.ownToggle.checked = this.labelOwn;

@@ -18,7 +18,7 @@ import { createChild, createRoot, createStorageFolder, noteBody } from '../src/o
 import { convertFolderToNode, convertNodeToStorage, promote } from '../src/ops/promote';
 import type { LevelDef } from '../src/model/schema';
 import { CURATED_ICONS, allIconIds, defaultIconLabel } from '../src/ui/icon-picker';
-import { QUICK_ICONS } from '../src/ui/create-modal';
+import { QUICK_ICONS } from '../src/ui/color-strip';
 import { FakeApp, splitFrontmatter } from './stubs/fake-app';
 import { TFolder } from './stubs/obsidian';
 import { config, FakeVault, space } from './fixtures';
