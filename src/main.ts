@@ -5,16 +5,7 @@
  * В дереве каталогов цикл невыразим, поэтому алгоритм проверки ацикличности
  * не нужен вообще, а vault остаётся валидным Obsidian-vault'ом без плагина (§15.10).
  */
-import {
-  Notice,
-  Plugin,
-  TFile,
-  TFolder,
-  parseYaml,
-  normalizePath,
-  type TAbstractFile,
-  type WorkspaceLeaf,
-} from 'obsidian';
+import { Notice, Plugin, TFolder, parseYaml, normalizePath } from 'obsidian';
 
 import { DEFAULT_SETTINGS, NsSettingTab, type NsSettings } from './settings';
 import {
@@ -26,22 +17,11 @@ import {
 } from './model/index-store';
 import { MetaRegistry } from './model/meta-registry';
 import { UndoStack } from './util/undo';
-import { restoreItems, trashItems } from './ops/trash';
 import { isLegacyDefaultSchema } from './model/schema';
-import { DEMO_ROOT, demoExists, removeDemo, seedDemo } from './ops/demo';
-import {
-  SPACES_FILE,
-  appendSpaceBlock,
-  parseSpacesYaml,
-  setNumberPrefix,
-  spaceBlock,
-  removeSpaceBlock,
-  spacesTemplate,
-} from './model/spaces';
+import { SPACES_FILE, parseSpacesYaml } from './model/spaces';
 import type { HNode, NodeKind, Verdict } from './model/types';
 import { NsError } from './model/types';
-import { labelTitle } from './model/labels';
-import { DEFAULT_SORT, isSortMode, sortLabel } from './model/sort';
+import { isSortMode } from './model/sort';
 import { matchText } from './model/query';
 
 import { MutationLock } from './guard/mutation-lock';
@@ -53,61 +33,33 @@ import type { GuardVerdict } from './guard/verdict';
 import { SerialQueue } from './util/debounce';
 import {
   basename,
-  containerFileName,
-  dirname,
-  extname,
   isDotted,
-  isInside,
-  isVaultRoot,
   joinPath,
-  plural,
-  sanitizeFileName,
-  stem,
 } from './util/paths';
-import { appendRaw, existsRaw, readRaw, writeRaw } from './util/adapter-io';
+import { appendRaw, readRaw, writeRaw } from './util/adapter-io';
 
-import {
-  childFileName,
-  createChild,
-  createNodeIn,
-  createPlainFile,
-  createRoot,
-  createStorageFolder,
-  noteBody,
-} from './ops/create';
-import type { NodeSpec } from './ops/create';
-import { adoptNode, patchFile, patchFolder, patchNode } from './ops/meta';
-import { checkMove, moveNode, syncMirror } from './ops/move';
-import { convertFolderToNode, convertNodeToStorage, demote, promote } from './ops/promote';
-import { nextOrder, nudge, stripNumberPrefixes } from './ops/reorder';
-import {
-  refreshChildrenBlocks,
-  refreshSubtreeChildrenBlocks,
-  regenerateChildrenBlock,
-} from './ops/children-block';
-import { renameFolderNode, syncAllContainerNames } from './ops/container-name';
-import { importMarkdown } from './ops/import';
-import { uniquePath, type OpsContext } from './ops/context';
+import { checkMove, moveNode } from './ops/move';
+import { refreshChildrenBlocks, regenerateChildrenBlock } from './ops/children-block';
+import type { OpsContext } from './ops/context';
 
+import { FolderTimes } from './plugin/folder-times';
+import { registerCommands } from './plugin/commands';
+import { registerVaultEvents } from './plugin/vault-events';
+import * as metaCommands from './plugin/meta-commands';
+import * as fileActions from './plugin/file-actions';
+import * as createFlows from './plugin/create-flows';
+import {
+  commandMakeSpace,
+  commandStripPrefixes,
+  commandUnmakeSpace,
+  createSpacesFile,
+} from './plugin/spaces-commands';
 import { HierarchyView, VIEW_TYPE_NS } from './ui/tree-view';
 import { ReadView, VIEW_TYPE_READ, type ReadSource } from './ui/read-view';
 import { CodeView, VIEW_TYPE_CODE } from './ui/code-view';
 import { sanitizeExtensions } from './model/code-languages';
 import { MoveModal } from './ui/move-modal';
 import { ConflictModal, type ConflictChoice } from './ui/conflict-modal';
-import { choose, confirmAction, prompt } from './ui/prompt-modal';
-import { askCreate, formLabel, type CreateResult } from './ui/create-modal';
-import { askImport } from './ui/import-modal';
-import { defaultIconLabel, pickIcon } from './ui/icon-picker';
-import { askProperties } from './ui/properties-modal';
-import {
-  CANVAS_ICON,
-  DOC_FORMS,
-  FOLDER_ICON,
-  formIcon,
-  type CreateKind,
-  type DocFormName,
-} from './model/forms';
 
 /** Куда создаём. Явный адрес вместо догадки «наверное, в корень». */
 export type CreateTarget =
@@ -131,18 +83,18 @@ export default class NeuroStructurePlugin extends Plugin {
   /** Метаданные по путям. Источник истины — `.neuro/meta.json`. */
   meta = new MetaRegistry();
   private metaSaveTimer: number | null = null;
-  /** Время папок: у `TFolder` нет `stat`, читаем через adapter и кэшируем. */
   /** Обратные действия для файловых операций: удаление, переезд, переименование. */
   readonly undoStack = new UndoStack();
-  private folderStats = new Map<string, { ctime: number; mtime: number }>();
-  private statsPending = new Set<string>();
+  /** Время папок: у `TFolder` нет `stat`, читаем через adapter и кэшируем. */
+  private folderTimes = new FolderTimes(this.app, () => this.requestRender());
   private metaSaved = 0;
   index!: HierarchyIndex;
   lock = new MutationLock();
   private readerRefreshTimer: number | null = null;
-  private queue = new SerialQueue();
-  private guard!: VaultGuard;
-  private canvasGuard!: CanvasGuard;
+  /** Очередь guard-реакций; снаружи её трогает только plugin/vault-events. */
+  readonly queue = new SerialQueue();
+  guard!: VaultGuard;
+  canvasGuard!: CanvasGuard;
   private guardsRegistered = false;
   private newNoteIntercepted = false;
   private spacesProblems: string[] = [];
@@ -170,7 +122,7 @@ export default class NeuroStructurePlugin extends Plugin {
     this.registerCodeViewer();
     this.addRibbonIcon('list-tree', 'Иерархия', () => void this.activateView());
     this.addSettingTab(new NsSettingTab(this.app, this));
-    this.registerCommands();
+    registerCommands(this);
     this.applyNativeExplorerVisibility();
     this.applyPropertiesVisibility();
 
@@ -181,7 +133,7 @@ export default class NeuroStructurePlugin extends Plugin {
       await this.reloadSpaces();
       this.index.rebuild();
       this.pruneMeta();
-      this.registerGuards(); // хуки вешаем ПОСЛЕ первой сборки
+      this.registerVaultEvents(); // хуки вешаем ПОСЛЕ первой сборки
       this.requestRender();
     });
   }
@@ -417,128 +369,7 @@ export default class NeuroStructurePlugin extends Plugin {
 
   // ────────────────────────────── guard ──────────────────────────────
 
-  /** §8.2 — хуки регистрируются после первой сборки индекса. */
-  private registerGuards(): void {
-    if (this.guardsRegistered) return;
-    this.guardsRegistered = true;
-    const v = this.app.vault;
-
-    this.registerEvent(
-      v.on('rename', (file: TAbstractFile, oldPath: string) => {
-        /*
-         * Метка, иконка, описание и порядок лежат в sidecar и привязаны к пути,
-         * поэтому переезд обязан тащить их за собой. Делается это **до** проверки
-         * подавления: собственные операции переименовывают не реже чужих —
-         * reorder меняет числовые префиксы папок постоянно, и раньше на каждом
-         * таком переносе украшения молча исчезали.
-         */
-        void this.remapSidecar(oldPath, file.path);
-        this.invalidateFolderStats(oldPath);
-        this.invalidateFolderStats(file.path);
-        /*
-         * Индекс обновляем всегда, даже вне управляемых пространств: дерево
-         * строится от корня vault и обязано показывать весь vault. Раньше
-         * проверка `inManagedRoot` стояла раньше, и всё созданное снаружи
-         * «Знаний» не появлялось в дереве до полной пересборки.
-         */
-        this.touchAround(oldPath, file.path);
-        if (this.lock.suppressed) return;
-        if (!this.index.inManagedRoot(file.path) && !this.index.inManagedRoot(oldPath)) return;
-        void this.queue.run(() => this.guard.onMoved(file, oldPath));
-      }),
-    );
-
-    this.registerEvent(
-      v.on('create', (file: TAbstractFile) => {
-        this.invalidateFolderStats(file.path);
-        this.touchAround(file.path);
-        if (this.lock.suppressed) return;
-        if (!this.index.inManagedRoot(file.path)) return;
-        void this.queue.run(() => this.guard.onCreated(file));
-      }),
-    );
-
-    this.registerEvent(
-      v.on('delete', (file: TAbstractFile) => {
-        this.invalidateFolderStats(file.path);
-        this.touchAround(file.path);
-        if (this.lock.suppressed) return;
-        void this.queue.run(() => this.guard.onDeleted(file));
-      }),
-    );
-
-    this.registerEvent(
-      v.on('modify', (file: TAbstractFile) => {
-        if (this.lock.suppressed) return;
-        if (file instanceof TFile && file.extension === 'canvas') this.canvasGuard.onModified(file);
-      }),
-    );
-
-    // `.neuro/spaces.yaml` лежит в папке с точки: обычные vault-события по нему
-    // не приходят. Событие 'raw' недокументировано — вешаем через feature-detect,
-    // а если его нет, конфиг перечитывается по команде «Пересобрать индекс».
-    try {
-      const vaultEvents = v as unknown as {
-        on(name: string, cb: (path: string) => void): ReturnType<typeof v.on>;
-      };
-      this.registerEvent(
-        vaultEvents.on('raw', (path: string) => {
-          if (normalizePath(path) !== SPACES_FILE) return;
-          void this.queue.run(async () => {
-            await this.reloadSpaces();
-            this.index.rebuild();
-            this.requestRender();
-          });
-        }),
-      );
-    } catch {
-      // события 'raw' в этой версии нет — работаем без автоперечитывания
-    }
-
-    // Изменение frontmatter (ns-order, зона, свежесть) должно быть видно в дереве.
-    this.registerEvent(
-      this.app.metadataCache.on('changed', (file: TFile) => {
-        if (this.lock.suppressed) return;
-        if (!this.index.inManagedRoot(file.path)) return;
-        this.index.touch(file.path);
-        this.requestRender();
-      }),
-    );
-
-    this.registerEvent(
-      this.app.workspace.on('active-leaf-change', (leaf: WorkspaceLeaf | null) => {
-        // §9.3: патч ставится лениво, при первом открытии канваса.
-        if (this.settings.canvasGuard === 'live') this.canvasGuard.tryPatch();
-        const file = this.app.workspace.getActiveFile();
-        if (file) for (const view of this.views()) view.setActivePath(file.path);
-        void leaf;
-      }),
-    );
-
-    // Правая кнопка на файле в нативном проводнике — «Показать в иерархии».
-    this.registerEvent(
-      this.app.workspace.on('file-menu', (menu, file: TAbstractFile) => {
-        if (!this.index.inManagedRoot(file.path)) return;
-        menu.addItem((i) =>
-          i
-            .setTitle('Показать в иерархии')
-            .setIcon('list-tree')
-            .onClick(async () => {
-              await this.activateView();
-              for (const view of this.views()) view.revealPath(file.path);
-            }),
-        );
-        if (file instanceof TFolder && !this.index.byFilePath(joinPath(file.path, this.settings.indexFileName))) {
-          menu.addItem((i) =>
-            i
-              .setTitle('Превратить в узел')
-              .setIcon('file-plus-2')
-              .onClick(() => void this.commandToNode(file.path)),
-          );
-        }
-      }),
-    );
-  }
+  // ─────────── события vault: обработчики живут в plugin/vault-events.ts ───────────
 
   /**
    * Регистрация расширений под просмотр кода.
@@ -603,23 +434,56 @@ export default class NeuroStructurePlugin extends Plugin {
     this.newNoteIntercepted = true;
   }
 
-  /**
-   * Создать «здесь»: в выделенной строке дерева, иначе рядом с открытым файлом,
-   * иначе в корне хранилища. Это то, чего ждёшь от Cmd+N.
-   */
-  async commandCreateHere(): Promise<void> {
-    for (const view of this.views()) {
-      const target = view.controller.selectedTarget();
-      if (target.type !== 'space') return this.commandCreateIn(target);
-    }
-    const file = this.app.workspace.getActiveFile();
-    const node = file ? this.index.owningNode(file.path) : null;
-    if (node) return this.commandCreateIn({ type: 'node', uid: node.uid });
-    return this.commandCreateIn({ type: 'folder', path: file ? dirname(file.path) : '' });
+  // Потоки создания: реализация в plugin/create-flows.ts, здесь — делегаты.
+
+  commandCreateHere(): Promise<void> {
+    return createFlows.commandCreateHere(this);
+  }
+
+  commandCreateIn(target: CreateTarget, kind?: NodeKind): Promise<void> {
+    return createFlows.commandCreateIn(this, target, kind);
+  }
+
+  commandCreateRoot(): Promise<void> {
+    return createFlows.commandCreateRoot(this);
+  }
+
+  commandCreateChild(parentUid: string, kind?: NodeKind): Promise<void> {
+    return createFlows.commandCreateChild(this, parentUid, kind);
+  }
+
+  commandCreateFolder(parentUid: string): Promise<void> {
+    return createFlows.commandCreateFolder(this, parentUid);
+  }
+
+  commandCreateFolderAt(folderPath: string): Promise<void> {
+    return createFlows.commandCreateFolderAt(this, folderPath);
+  }
+
+  commandImport(target: CreateTarget): Promise<void> {
+    return createFlows.commandImport(this, target);
+  }
+
+  commandSeedDemo(): Promise<void> {
+    return createFlows.commandSeedDemo(this);
+  }
+
+  commandRemoveDemo(): Promise<void> {
+    return createFlows.commandRemoveDemo(this);
   }
 
   refreshCanvasGuard(): void {
     this.canvasGuard.refresh();
+  }
+
+  private registerVaultEvents(): void {
+    if (this.guardsRegistered) return;
+    this.guardsRegistered = true;
+    registerVaultEvents(this);
+  }
+
+  validateAllCanvases(): Promise<number> {
+    return this.canvasGuard.validateAll();
   }
 
   private async askUser(verdict: GuardVerdict): Promise<ConflictChoice> {
@@ -654,72 +518,13 @@ export default class NeuroStructurePlugin extends Plugin {
     return [...out];
   }
 
-  /**
-   * Время файла или папки.
-   *
-   * У `TFolder` нет `stat` вовсе — единственный, кто знает время папки, это
-   * `adapter.stat`, и он асинхронный. Поэтому время папок читается с диска
-   * лениво и кладётся в кэш, а рендер остаётся синхронным: до первого ответа
-   * берём время самого свежего прямого ребёнка.
-   *
-   * Пробовали обойтись только детьми — не выходит: у пустой и у только что
-   * созданной папки детей нет, время получалось нулевым, и новая папка при
-   * сортировке «новые сверху» оказывалась не наверху, а в самом низу.
-   */
+  /** Время файла или папки — см. FolderTimes. */
   mtimeOf(path: string): number {
-    return this.timeOf(path, 'mtime');
+    return this.folderTimes.mtimeOf(path);
   }
 
   ctimeOf(path: string): number {
-    return this.timeOf(path, 'ctime');
-  }
-
-  private timeOf(path: string, field: 'mtime' | 'ctime'): number {
-    const item = this.app.vault.getAbstractFileByPath(normalizePath(path));
-    if (item instanceof TFile) return item.stat[field];
-    if (!(item instanceof TFolder)) return 0;
-
-    const cached = this.folderStats.get(item.path);
-    if (cached) return cached[field];
-    this.requestFolderStat(item.path);
-
-    let newest = 0;
-    for (const child of item.children) {
-      if (child instanceof TFile) newest = Math.max(newest, child.stat[field]);
-    }
-    return newest;
-  }
-
-  /** Чтение времени папки с диска. Перерисовываем один раз, когда всё дочиталось. */
-  private requestFolderStat(path: string): void {
-    if (this.statsPending.has(path)) return;
-    this.statsPending.add(path);
-    void this.app.vault.adapter
-      .stat(path)
-      .then((stat) => {
-        if (stat) this.folderStats.set(path, { ctime: stat.ctime, mtime: stat.mtime });
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        this.statsPending.delete(path);
-        if (this.statsPending.size === 0) this.requestRender();
-      });
-  }
-
-  /**
-   * Сообщить индексу о путях, которых коснулось файловое событие, и перерисовать.
-   *
-   * Зовётся до всех проверок: guard смотрит только на управляемые пространства,
-   * а дерево показывает весь vault — это разные вопросы, и путать их нельзя.
-   */
-  private touchAround(...paths: string[]): void {
-    for (const path of paths) {
-      if (!path) continue;
-      this.index.touch(path);
-      const parent = dirname(path);
-      if (parent !== path) this.index.touch(parent);
-    }
-    this.requestRender();
+    return this.folderTimes.ctimeOf(path);
   }
 
   /**
@@ -728,42 +533,45 @@ export default class NeuroStructurePlugin extends Plugin {
    * бы перечитывать время у всех папок дерева.
    */
   invalidateFolderStats(path: string): void {
-    let dir = normalizePath(path);
-    for (;;) {
-      this.folderStats.delete(dir);
-      if (dir === '') break;
-      dir = dirname(dir);
-    }
+    this.folderTimes.invalidate(path);
   }
 
-  /**
-   * Перенос файла или папки без правил иерархии — «как в проводнике».
-   * Используется, когда тащат обычный файл или папку-хранилище: схема к ним
-   * не применяется, но ссылки чинить всё равно надо.
-   */
-  async movePlain(sourcePath: string, targetFolder: string, adopt = false): Promise<boolean> {
-    const source = this.app.vault.getAbstractFileByPath(normalizePath(sourcePath));
-    if (!source) return false;
-    const dest = joinPath(targetFolder, basename(sourcePath));
-    if (normalizePath(dest) === normalizePath(sourcePath)) return false;
-    if (this.app.vault.getAbstractFileByPath(dest)) {
-      new Notice(`В «${basename(targetFolder)}» уже есть «${basename(sourcePath)}»`, 5000);
-      return false;
-    }
-    try {
-      await this.lock.withSuppressed(() => this.app.fileManager.renameFile(source, dest));
-      this.rememberMove(`Перенос «${basename(sourcePath)}»`, normalizePath(sourcePath), normalizePath(dest));
-      this.index.touch(sourcePath);
-      this.index.touch(dest);
-      // Файл попал в папку узла и сам стал узлом — дописываем служебные поля,
-      // иначе останется полуузел с временным uid и без порядка.
-      if (adopt && this.index.byFilePath(dest)) await adoptNode(this.ops(), dest);
-      this.requestRender();
-      return true;
-    } catch (err) {
-      new Notice(`Не удалось перенести: ${(err as Error).message}`, 6000);
-      return false;
-    }
+  // Файловые действия: реализация в plugin/file-actions.ts, здесь — делегаты.
+
+  movePlain(sourcePath: string, targetFolder: string, adopt = false): Promise<boolean> {
+    return fileActions.movePlain(this, sourcePath, targetFolder, adopt);
+  }
+
+  commandDelete(paths: string[]): Promise<number> {
+    return fileActions.commandDelete(this, paths);
+  }
+
+  commandUndo(): Promise<void> {
+    return fileActions.commandUndo(this);
+  }
+
+  rememberMove(label: string, from: string, to: string): void {
+    fileActions.rememberMove(this, label, from, to);
+  }
+
+  commandRename(uid: string): Promise<void> {
+    return fileActions.commandRename(this, uid);
+  }
+
+  commandNudge(uid: string, delta: number): Promise<void> {
+    return fileActions.commandNudge(this, uid, delta);
+  }
+
+  commandToNode(folderPath: string): Promise<void> {
+    return fileActions.commandToNode(this, folderPath);
+  }
+
+  commandToStorage(uid: string): Promise<void> {
+    return fileActions.commandToStorage(this, uid);
+  }
+
+  importExternalFiles(files: File[], targetFolder: string): Promise<number> {
+    return fileActions.importExternalFiles(this, files, targetFolder);
   }
 
   /**
@@ -894,366 +702,30 @@ export default class NeuroStructurePlugin extends Plugin {
     if (removed > 0) this.scheduleMetaSave();
   }
 
-  // ────────────────────────────── команды ──────────────────────────────
+  // ──────────────── команды: список живёт в plugin/commands.ts ────────────────
 
-  private registerCommands(): void {
-    this.addCommand({
-      id: 'open-tree',
-      name: 'Открыть дерево иерархии',
-      callback: () => void this.activateView(),
-    });
-    this.addCommand({
-      id: 'rebuild-index',
-      name: 'Пересобрать индекс иерархии',
-      callback: () => {
-        this.rebuildIndex();
-        new Notice('Индекс иерархии пересобран', 2000);
-      },
-    });
-    this.addCommand({
-      id: 'reveal-active',
-      name: 'Показать активный файл в иерархии',
-      checkCallback: (checking) => {
-        const file = this.app.workspace.getActiveFile();
-        if (!file) return false;
-        if (checking) return true;
-        void this.activateView().then(() => {
-          for (const view of this.views()) view.revealPath(file.path);
-        });
-        return true;
-      },
-    });
-    this.addCommand({
-      id: 'create-here',
-      name: 'Создать здесь…',
-      callback: () => void this.commandCreateHere(),
-    });
-    this.addCommand({
-      id: 'create-root',
-      name: 'Создать узел верхнего уровня',
-      callback: () => void this.commandCreateRoot(),
-    });
-    this.addCommand({
-      id: 'create-child-of-active',
-      name: 'Создать ребёнка активного узла',
-      checkCallback: (checking) => {
-        const file = this.app.workspace.getActiveFile();
-        const node = file ? this.index.owningNode(file.path) : null;
-        if (!node) return false;
-        if (checking) return true;
-        void this.commandCreateChild(node.uid);
-        return true;
-      },
-    });
-    this.addCommand({
-      id: 'read-through',
-      name: 'Читать целиком (узел и всё под ним)',
-      checkCallback: (checking) => {
-        const file = this.app.workspace.getActiveFile();
-        const node = file ? this.index.owningNode(file.path) : null;
-        if (!node) return false;
-        if (checking) return true;
-        void this.commandRead(node.uid);
-        return true;
-      },
-    });
-    this.addCommand({
-      id: 'toggle-reader-on-open',
-      name: 'Открывать узлы в режиме чтения',
-      callback: () => {
-        this.settings.readerOnOpen = !this.settings.readerOnOpen;
-        void this.persist();
-        new Notice(
-          this.settings.readerOnOpen
-            ? 'Узлы открываются в режиме чтения'
-            : 'Узлы открываются в редакторе',
-          3000,
-        );
-      },
-    });
-    this.addCommand({
-      id: 'import-markdown',
-      name: 'Импортировать markdown…',
-      callback: () => {
-        const file = this.app.workspace.getActiveFile();
-        const node = file ? this.index.owningNode(file.path) : null;
-        void this.commandImport(node ? { type: 'node', uid: node.uid } : { type: 'space' });
-      },
-    });
-    this.addCommand({
-      id: 'create-folder-in-active',
-      name: 'Создать папку в активном узле',
-      checkCallback: (checking) => {
-        const file = this.app.workspace.getActiveFile();
-        const node = file ? this.index.owningNode(file.path) : null;
-        if (!node) return false;
-        if (checking) return true;
-        void this.commandCreateFolder(node.uid);
-        return true;
-      },
-    });
-    this.addCommand({
-      id: 'change-icon-of-active',
-      name: 'Изменить иконку активного узла',
-      checkCallback: (checking) => {
-        const file = this.app.workspace.getActiveFile();
-        const node = file ? this.index.byFilePath(file.path) : null;
-        if (!node) return false;
-        if (checking) return true;
-        void this.commandChangeIcon(node.uid);
-        return true;
-      },
-    });
-    this.addCommand({
-      id: 'move-active',
-      name: 'Переместить активный узел…',
-      checkCallback: (checking) => {
-        const file = this.app.workspace.getActiveFile();
-        const node = file ? this.index.byFilePath(file.path) : null;
-        if (!node) return false;
-        if (checking) return true;
-        this.openMoveModal(node);
-        return true;
-      },
-    });
-    this.addCommand({
-      id: 'promote-active',
-      name: 'Сделать активный узел контейнером',
-      checkCallback: (checking) => {
-        const file = this.app.workspace.getActiveFile();
-        const node = file ? this.index.byFilePath(file.path) : null;
-        if (!node || node.folderPath) return false;
-        if (checking) return true;
-        void this.runOp(() => promote(this.ops(), node), 'Узел стал контейнером');
-        return true;
-      },
-    });
-    this.addCommand({
-      id: 'demote-active',
-      name: 'Свернуть активный контейнер в файл',
-      checkCallback: (checking) => {
-        const file = this.app.workspace.getActiveFile();
-        const node = file ? this.index.byFilePath(file.path) : null;
-        if (!node || !node.folderPath) return false;
-        if (checking) return true;
-        void this.runOp(() => demote(this.ops(), node), 'Контейнер свёрнут в файл');
-        return true;
-      },
-    });
-    this.addCommand({
-      id: 'sync-container-names',
-      name: 'Привести имена файлов-узлов к папкам',
-      callback: () => {
-        void this.runOp(async () => {
-          const { renamed } = await syncAllContainerNames(this.ops());
-          if (this.settings.generateChildrenBlock) await this.regenerateAllChildrenBlocks();
-          return renamed;
-        }, 'Имена файлов-узлов обновлены');
-      },
-    });
-    this.addCommand({
-      id: 'rebuild-children-blocks',
-      name: 'Обновить связи для графа',
-      callback: () => {
-        void this.runOp(async () => {
-          /*
-           * Иерархия выражена расположением файлов, а граф Obsidian рисует
-           * только настоящие ссылки. Блок `%% ns:children %%` в файле узла —
-           * единственное, что связывает узел с детьми в графе, поэтому команда
-           * заодно включает его: звать её при выключённой настройке и получать
-           * «обновлено 0» было бы издевательством.
-           */
-          if (!this.settings.generateChildrenBlock) {
-            this.settings.generateChildrenBlock = true;
-            await this.persist();
-          }
-          const touched = await this.regenerateAllChildrenBlocks();
-          new Notice(`Связи обновлены у узлов: ${touched}`, 5000);
-          return touched;
-        }, '');
-      },
-    });
-    this.addCommand({
-      id: 'validate-canvases',
-      name: 'Проверить все канвасы',
-      callback: () => {
-        void this.canvasGuard.validateAll().then((n) => {
-          new Notice(n === 0 ? 'Нарушений в канвасах нет' : `Исправлено канвасов: ${n}`, 4000);
-        });
-      },
-    });
-    this.addCommand({
-      id: 'undo-file-action',
-      name: 'Отменить последнее действие с файлами',
-      callback: () => void this.commandUndo(),
-    });
-    this.addCommand({
-      id: 'properties',
-      name: 'Свойства выбранного',
-      callback: () => {
-        for (const view of this.views()) {
-          const target = view.controller.selectedTarget();
-          if (target.type !== 'space') {
-            void this.commandProperties(target);
-            return;
-          }
-        }
-        new Notice('Сначала выберите строку в дереве', 3000);
-      },
-    });
-    this.addCommand({
-      id: 'strip-number-prefixes',
-      name: 'Убрать числовые префиксы из имён',
-      callback: () => void this.commandStripPrefixes(),
-    });
-    this.addCommand({
-      id: 'make-vault-space',
-      name: 'Сделать всё хранилище пространством',
-      callback: () => void this.commandMakeSpace(''),
-    });
-    this.addCommand({
-      id: 'unmake-vault-space',
-      name: 'Убрать пространство со всего хранилища',
-      callback: () => void this.commandUnmakeSpace(''),
-    });
-    this.addCommand({
-      id: 'seed-demo',
-      name: 'Заполнить демонстрационными данными',
-      callback: () => void this.commandSeedDemo(),
-    });
-    this.addCommand({
-      id: 'remove-demo',
-      name: 'Удалить демонстрационные данные',
-      callback: () => void this.commandRemoveDemo(),
-    });
-    this.addCommand({
-      id: 'create-spaces-file',
-      name: 'Создать .neuro/spaces.yaml',
-      callback: () => void this.createSpacesFile(),
-    });
-    this.addCommand({
-      id: 'toggle-hidden-files',
-      name: 'Показать/скрыть скрытые файлы',
-      callback: () => {
-        this.settings.showHidden = !this.settings.showHidden;
-        void this.persist();
-        this.index.rebuild();
-        this.requestRender();
-        new Notice(this.settings.showHidden ? 'Скрытые файлы показаны' : 'Скрытые файлы спрятаны', 2500);
-      },
-    });
-    this.addCommand({
-      id: 'toggle-properties',
-      name: 'Показать/скрыть свойства документа',
-      callback: () => {
-        this.settings.hideProperties = !this.settings.hideProperties;
-        this.applyPropertiesVisibility();
-        void this.persist();
-        new Notice(this.settings.hideProperties ? 'Свойства скрыты' : 'Свойства показаны', 2000);
-      },
-    });
-    this.addCommand({
-      id: 'toggle-native-explorer',
-      name: 'Скрыть/показать нативный проводник',
-      callback: () => {
-        this.settings.hideNativeExplorer = !this.settings.hideNativeExplorer;
-        this.applyNativeExplorerVisibility();
-        void this.persist();
-      },
-    });
+  // Пространства: реализация в plugin/spaces-commands.ts, здесь — делегаты для UI.
+
+  commandMakeSpace(folderPath: string): Promise<void> {
+    return commandMakeSpace(this, folderPath);
   }
 
-  /**
-   * Объявить папку управляемым пространством.
-   *
-   * Без этого иерархия работала только внутри папок, перечисленных в
-   * `spaces.yaml`: «Превратить в узел» на папке из корня отвечала «узлом ей
-   * стать негде», и обойти это можно было только правкой файла руками.
-   */
-  async commandMakeSpace(folderPath: string): Promise<void> {
-    const path = normalizePath(folderPath);
-    const current = (await readRaw(this.app.vault.adapter, SPACES_FILE)) ?? '';
-    const next =
-      current.trim() === '' ? `spaces:\n${spaceBlock(path)}` : appendSpaceBlock(current, path);
-    if (next === null) {
-      new Notice(`«${path}» уже пространство`, 3000);
-      return;
-    }
-
-    await writeRaw(this.app.vault.adapter, SPACES_FILE, next);
-    await this.reloadSpaces();
-    this.index.rebuild();
-    this.requestRender();
-    new Notice(
-      isVaultRoot(path)
-        ? 'Всё хранилище стало пространством — иерархия работает от корня'
-        : `«${path}» стало пространством — иерархия здесь работает`,
-      5000,
-    );
+  commandUnmakeSpace(folderPath: string): Promise<void> {
+    return commandUnmakeSpace(this, folderPath);
   }
 
-  /** Обратное действие: папка снова обычная, файлы остаются на месте. */
-  async commandUnmakeSpace(folderPath: string): Promise<void> {
-    const path = normalizePath(folderPath);
-    const current = await readRaw(this.app.vault.adapter, SPACES_FILE);
-    const next = current === null ? null : removeSpaceBlock(current, path);
-    if (next === null) {
-      new Notice(`«${path}» не описано в ${SPACES_FILE}`, 4000);
-      return;
-    }
-
-    await writeRaw(this.app.vault.adapter, SPACES_FILE, next);
-    await this.reloadSpaces();
-    this.index.rebuild();
-    this.requestRender();
-    new Notice(`«${path}» больше не пространство. Файлы остались на месте.`, 5000);
+  commandStripPrefixes(): Promise<void> {
+    return commandStripPrefixes(this);
   }
 
-  /**
-   * Убрать числовые префиксы из имён узлов и выключить их на будущее.
-   *
-   * Префиксы держат порядок в файловой системе, но видны в графе, поиске и
-   * переключателе — там, где Obsidian показывает имя файла. Порядок при этом
-   * не теряется: он живёт в `ns-order`.
-   */
-  async commandStripPrefixes(): Promise<void> {
-    await this.runOp(async () => {
-      const renamed = await stripNumberPrefixes(this.ops());
-
-      // Чтобы не вернулись при следующей перестановке.
-      this.settings.numberPrefix = false;
-      const yaml = await readRaw(this.app.vault.adapter, SPACES_FILE);
-      if (yaml !== null) await writeRaw(this.app.vault.adapter, SPACES_FILE, setNumberPrefix(yaml, false));
-      await this.persist();
-      await this.reloadSpaces();
-      this.index.rebuild();
-      this.requestRender();
-
-      new Notice(
-        renamed === 0 ? 'Префиксов не было — ничего не переименовано' : `Префиксы убраны: ${renamed}`,
-        5000,
-      );
-      return renamed;
-    }, '');
+  createSpacesFile(): Promise<void> {
+    return createSpacesFile(this);
   }
 
   /** Пространство ли эта папка (ровно она, а не её родитель). */
   isSpaceRoot(folderPath: string): boolean {
     const path = normalizePath(folderPath);
     return this.index.getConfig().spaces.some((s) => normalizePath(s.path) === path);
-  }
-
-  async createSpacesFile(): Promise<void> {
-    if (await existsRaw(this.app.vault.adapter, SPACES_FILE)) {
-      new Notice('.neuro/spaces.yaml уже существует', 3000);
-      return;
-    }
-    const first = this.settings.roots[0] ?? 'Знания';
-    await writeRaw(this.app.vault.adapter, SPACES_FILE, spacesTemplate(first));
-    await this.reloadSpaces();
-    this.index.rebuild();
-    this.requestRender();
-    new Notice('Создан .neuro/spaces.yaml', 3000);
   }
 
   // ────────────────────────────── операции из UI ──────────────────────────────
@@ -1287,934 +759,66 @@ export default class NeuroStructurePlugin extends Plugin {
     new MoveModal(this.app, this, node).open();
   }
 
-  /**
-   * Единая точка создания. Куда именно — решает `target`, а не догадка:
-   * раньше кнопка «+» в шапке всегда била в корень пространства, и по интерфейсу
-   * это было никак не видно.
-   *
-   * Внутри папки-хранилища работает свободный режим: обычные файлы без `ns-*`
-   * и без схемы, как в родном Obsidian (§1, «можно и по-старому»).
-   */
-  async commandCreateIn(target: CreateTarget, kind?: NodeKind): Promise<void> {
-    if (target.type === 'folder') {
-      /*
-       * Папка может оказаться и папкой узла, и корнем строгого пространства.
-       * Тогда создавать надо узел, а не вольный файл: иначе `.md` всё равно
-       * станет узлом, но без uid, типа и порядка — полуузлом.
-       */
-      const container = this.index.containerFile(target.path);
-      const owner = container ? this.index.byFilePath(container) : null;
-      if (owner) return this.commandCreateIn({ type: 'node', uid: owner.uid }, kind);
+  // «Мягкие» свойства: реализация в plugin/meta-commands.ts, здесь — делегаты.
 
-      const space = this.index.spaceFor(target.path);
-      if (space && space.mode !== 'off' && normalizePath(space.path) === normalizePath(target.path)) {
-        return this.createAtSpaceRoot(space.path, kind);
-      }
-      return this.createInFolder(target.path);
-    }
-
-    const parent = target.type === 'node' ? this.index.get(target.uid) : null;
-    if (target.type === 'node' && !parent) return;
-
-    const spacePath = parent ? parent.spacePath : await this.pickSpace();
-    if (!spacePath) return;
-    if (!parent) return this.createAtSpaceRoot(spacePath, kind);
-
-    const schema = this.index.schemaFor(spacePath);
-    const childType = schema.allowedChildType(parent.typeName);
-    if (!childType) {
-      new Notice(
-        `«${schema.level(parent.typeName)?.label ?? parent.typeName}» не может иметь детей по схеме`,
-        5000,
-      );
-      return;
-    }
-    const level = schema.level(childType);
-    const kinds = level?.allowedKinds ?? ['note'];
-
-    const answer = await askCreate(this.app, {
-      location: this.index.breadcrumbs(parent.uid).map((n) => n.title).join(' › '),
-      levelIcon: level?.icon ?? 'file-text',
-      allowed: allowedForKind(kind, kinds, schema.allowedChildType(childType) !== null),
-      previewPath: (draft) => this.previewPath(spacePath, parent, draft),
-      isTaken: (draft) => this.pathTaken(this.previewPath(spacePath, parent, draft)),
-    });
-    if (!answer) return;
-
-    if (answer.what === 'folder') {
-      return this.createFolderUnder(parent, answer.title, answer.icon, answer.description, answer.label);
-    }
-
-    await this.runOp(async () => {
-      const created = await createChild(this.ops(), parent, toSpec(answer));
-      // «Узел» отличается от «Документа» ровно одним: своей папкой сразу,
-      // а не тогда, когда в него что-нибудь положат.
-      const node = answer.what === 'node' ? await promote(this.ops(), created) : created;
-      if (this.settings.generateChildrenBlock) await refreshChildrenBlocks(this.ops(), node);
-      for (const view of this.views()) view.revealPath(node.path);
-      await this.openNode(node);
-      return node;
-    }, answer.what === 'node' ? `Создан узел «${answer.title}»` : `Создан документ «${answer.title}»`);
+  commandChangeIcon(uid: string): Promise<void> {
+    return metaCommands.commandChangeIcon(this, uid);
   }
 
-  /** Узел верхнего уровня пространства. */
-  private async createAtSpaceRoot(spacePath: string, kind?: NodeKind): Promise<void> {
-    const schema = this.index.schemaFor(spacePath);
-    const level = schema.levelAt(0);
-    const kinds = level?.allowedKinds ?? ['note'];
-
-    const answer = await askCreate(this.app, {
-      location: spacePath,
-      levelIcon: level?.icon ?? 'file-text',
-      allowed: allowedForKind(kind, kinds, schema.allowedChildType(schema.typeNameAt(0)) !== null),
-      previewPath: (draft) => this.previewPath(spacePath, null, draft),
-      isTaken: (draft) => this.pathTaken(this.previewPath(spacePath, null, draft)),
-    });
-    if (!answer) return;
-
-    if (answer.what === 'folder') {
-      await this.runOp(
-        () =>
-          createStorageFolder(this.ops(), spacePath, answer.title, {
-            icon: answer.icon ?? null,
-            description: answer.description ?? null,
-            label: answer.label ?? null,
-            titleColor: answer.titleColor ?? null,
-            labelOwn: answer.labelOwn ? true : null,
-          }),
-        `Создана папка «${answer.title}»`,
-      );
-      return;
-    }
-
-    await this.runOp(async () => {
-      // Контейнер или лист решает `spec.container` внутри createRoot.
-      const node = await createRoot(this.ops(), spacePath, toSpec(answer));
-      if (this.settings.generateChildrenBlock) await refreshChildrenBlocks(this.ops(), node);
-      for (const view of this.views()) view.revealPath(node.path);
-      await this.openNode(node);
-      return node;
-    }, `Создан узел «${answer.title}»`);
+  commandChangeFolderIcon(folderPath: string): Promise<void> {
+    return metaCommands.commandChangeFolderIcon(this, folderPath);
   }
 
-  /**
-   * Свободный режим внутри папки. Схема сюда не смотрит, `ns-*` не пишутся,
-   * порядок не назначается — ровно то, чем Obsidian был до плагина.
-   */
-  private async createInFolder(folderPath: string): Promise<void> {
-    /*
-     * Обычная папка прозрачна: узел в ней возможен и присоединится к ближайшему
-     * узлу сверху. Саму папку для этого превращать ни во что не нужно.
-     */
-    const space = this.index.spaceFor(folderPath);
-    const canBecomeNode = space !== null && space.mode !== 'off';
-
-    /** Путь будущего узла — со своей папкой и числовым префиксом. */
-    const nodePreview = (title: string): string => {
-      const probe = joinPath(folderPath, 'ns-probe');
-      const parent = this.index.nearestNodeAbove(probe);
-      const siblings = parent ? this.index.children(parent.uid) : this.index.roots();
-      const order = nextOrder(siblings.filter((n) => dirname(n.folderPath ?? n.path) === normalizePath(folderPath)));
-      const name = childFileName(title, order, space ? space.numberPrefix : this.settings.numberPrefix);
-      const folder = joinPath(folderPath, name);
-      return joinPath(folder, containerFileName(folder, this.settings.indexNaming, this.settings.indexFileName));
-    };
-
-    const freePreview = (draft: { what: CreateKind; title: string }): string =>
-      joinPath(
-        folderPath,
-        sanitizeFileName(draft.title) + (draft.what === 'folder' ? '' : draft.what === 'canvas' ? '.canvas' : '.md'),
-      );
-    const preview = (draft: { what: CreateKind; title: string }): string =>
-      draft.what === 'node' ? nodePreview(draft.title) : freePreview(draft);
-
-    const answer = await askCreate(this.app, {
-      location:
-        folderPath === ''
-          ? 'Корень хранилища — иерархия здесь не действует'
-          : canBecomeNode
-            ? `${folderPath} — обычная папка внутри пространства`
-            : `${folderPath} — свободная папка, иерархия здесь не действует`,
-      levelIcon: 'file-text',
-      allowed: canBecomeNode ? ['document', 'node', 'canvas', 'folder'] : ['document', 'canvas', 'folder'],
-      previewPath: preview,
-      isTaken: (draft) => this.pathTaken(preview(draft)),
-      // Иконку и описание раньше прятали от файла и канваса — считалось, что
-      // хранить их негде. Sidecar `fileMeta` появился, ограничение осталось;
-      // теперь его нет: в свободном режиме доступно ровно то же, что у узла.
-    });
-    if (!answer) return;
-
-    /*
-     * Узел прямо здесь: саму папку трогать не надо, она прозрачна.
-     * Узел присоединится к ближайшему узлу сверху и получит его уровень + 1.
-     */
-    if (answer.what === 'node') {
-      await this.runOp(async () => {
-        const node = await createNodeIn(this.ops(), folderPath, toSpec(answer));
-        if (this.settings.generateChildrenBlock) await refreshChildrenBlocks(this.ops(), node);
-        for (const view of this.views()) view.revealPath(node.path);
-        await this.openNode(node);
-        return node;
-      }, `Создан узел «${answer.title}»`);
-      return;
-    }
-
-    if (answer.what === 'folder') {
-      await this.runOp(
-        () =>
-          createStorageFolder(this.ops(), folderPath, answer.title, {
-            icon: answer.icon ?? null,
-            description: answer.description ?? null,
-            label: answer.label ?? null,
-            titleColor: answer.titleColor ?? null,
-            labelOwn: answer.labelOwn ? true : null,
-          }),
-        `Создана папка «${answer.title}»`,
-      );
-      return;
-    }
-
-    await this.runOp(async () => {
-      const path = await createPlainFile(this.ops(), folderPath, {
-        kind: answer.what === 'canvas' ? 'canvas' : 'note',
-        title: answer.title,
-        form: answer.form,
-      });
-      if (answer.label || answer.icon || answer.description || answer.titleColor) {
-        await patchFile(this.ops(), path, {
-          label: answer.label ?? null,
-          icon: answer.icon ?? null,
-          description: answer.description ?? null,
-          titleColor: answer.titleColor ?? null,
-          labelOwn: answer.labelOwn ? true : null,
-        });
-      }
-      // Созданное должно быть видно сразу: раскрываем папку и подсвечиваем файл.
-      for (const view of this.views()) view.revealPath(path);
-      const file = this.app.vault.getFileByPath(path);
-      if (file) await this.app.workspace.getLeaf(false).openFile(file);
-      return path;
-    }, `Создан файл «${answer.title}»`);
+  commandSetFileIcon(path: string): Promise<void> {
+    return metaCommands.commandSetFileIcon(this, path);
   }
 
-  /**
-   * Витрина возможностей одной командой: уровни, оба формата, все типы
-   * документа, все метки, свободный режим, код, скрытый файл, теги.
-   */
-  async commandSeedDemo(): Promise<void> {
-    const space = await this.pickSpace();
-    if (space === null) return;
-
-    if (demoExists(this.ops(), space)) {
-      new Notice(`«${DEMO_ROOT}» уже есть в «${space}». Сначала удалите демо.`, 6000);
-      return;
-    }
-
-    await this.runOp(async () => {
-      const report = await seedDemo(this.ops(), space);
-      this.index.rebuild();
-      const root = this.index.roots().find((n) => n.title === DEMO_ROOT);
-      if (root) await refreshSubtreeChildrenBlocks(this.ops(), root);
-      for (const view of this.views()) view.revealPath(report.root);
-      new Notice(
-        `Демо создано в «${report.root}»: узлов ${report.nodes}, папок ${report.folders}, файлов ${report.files}`,
-        6000,
-      );
-    }, '');
+  commandSetFileDescription(path: string): Promise<void> {
+    return metaCommands.commandSetFileDescription(this, path);
   }
 
-  async commandRemoveDemo(): Promise<void> {
-    const space = await this.pickSpace();
-    if (space === null) return;
-    await this.runOp(async () => {
-      const removed = await removeDemo(this.ops(), space);
-      new Notice(
-        removed === 0
-          ? `Демо в «${space}» не найдено`
-          : `Демо удалено (${removed}) — файлы в корзине vault`,
-        4000,
-      );
-    }, '');
+  commandSetLabel(uid: string, color: string | null): Promise<void> {
+    return metaCommands.commandSetLabel(this, uid, color);
   }
 
-  /** Пространство для узла верхнего уровня. */
-  private async pickSpace(): Promise<string | null> {
-    const spaces = this.index.getConfig().spaces.filter((s) => s.mode !== 'off');
-    if (spaces.length === 0) {
-      new Notice('Нет ни одного управляемого пространства. Добавьте корень в настройках.', 6000);
-      return null;
-    }
-    if (spaces.length === 1) return spaces[0].path;
-    return choose(
-      this.app,
-      'В каком пространстве создать?',
-      spaces.map((s) => ({ value: s.path, label: s.path, description: `строгость: ${s.mode}` })),
-    );
+  commandSetSort(scope: string, mode: string | null): Promise<void> {
+    return metaCommands.commandSetSort(this, scope, mode);
   }
 
-  commandCreateRoot(): Promise<void> {
-    return this.commandCreateIn({ type: 'space' });
-  }
-
-  commandCreateChild(parentUid: string, kind?: NodeKind): Promise<void> {
-    return this.commandCreateIn({ type: 'node', uid: parentUid }, kind);
-  }
-
-  /**
-   * Импорт цельного markdown. Разметка заголовками становится вложенностью
-   * узлов; там, где схема кончается, разделы возвращаются в текст — контент
-   * не теряется ни при каких настройках.
-   */
-  async commandImport(target: CreateTarget): Promise<void> {
-    if (target.type === 'folder') {
-      new Notice('Импорт работает в иерархии. Выберите узел или корень пространства.', 5000);
-      return;
-    }
-    const parent = target.type === 'node' ? this.index.get(target.uid) : null;
-    if (target.type === 'node' && !parent) return;
-    const spacePath = parent ? parent.spacePath : await this.pickSpace();
-    if (!spacePath) return;
-
-    const location = parent
-      ? this.index.breadcrumbs(parent.uid).map((n) => n.title).join(' › ')
-      : spacePath;
-    const answer = await askImport(this.app, location);
-    if (!answer) return;
-
-    await this.runOp(async () => {
-      const result = await importMarkdown(this.ops(), {
-        plan: answer.plan,
-        rootTitle: answer.rootTitle,
-        parent,
-        spacePath,
-      });
-      if (this.settings.generateChildrenBlock) {
-        await refreshSubtreeChildrenBlocks(this.ops(), this.index.get(result.root.uid) ?? result.root);
-      }
-      if (result.inlined > 0) {
-        new Notice(
-          `Схема кончилась: ${result.inlined} раздел(ов) остались текстом внутри узлов, ничего не потеряно.`,
-          8000,
-        );
-      }
-      await this.openNode(result.root);
-      return result.root;
-    }, 'Импорт завершён');
-  }
-
-  /** Сменить иконку узла, не трогая ни его уровень, ни тип документа. */
-  async commandChangeIcon(uid: string): Promise<void> {
-    const node = this.index.get(uid);
-    if (!node) return;
-    const level = this.index.schemaFor(node.spacePath).level(node.typeName);
-    const fallback =
-      node.kind === 'canvas' ? CANVAS_ICON : (formIcon(node.form) ?? level?.icon ?? 'file-text');
-
-    const chosen = await pickIcon(
-      this.app,
-      node.icon,
-      fallback,
-      defaultIconLabel({ what: node.kind === 'canvas' ? 'canvas' : 'document', form: node.form }),
-    );
-    if (chosen === undefined) return; // окно закрыли
-
-    await this.runOp(
-      () => patchNode(this.ops(), node, { icon: chosen }),
-      chosen === null ? 'Вернулась иконка по умолчанию' : `Иконка: ${chosen}`,
-    );
-  }
-
-  /** Иконка папки-хранилища: хранится в sidecar, у папки нет frontmatter. */
-  async commandChangeFolderIcon(folderPath: string): Promise<void> {
-    const storage = this.index.storageAt(folderPath);
-    const chosen = await pickIcon(this.app, storage?.icon, FOLDER_ICON, defaultIconLabel({ what: 'folder' }));
-    if (chosen === undefined) return;
-    await this.runOp(
-      () => patchFolder(this.ops(), folderPath, { icon: chosen }),
-      chosen === null ? 'Вернулась иконка по умолчанию' : `Иконка: ${chosen}`,
-    );
-  }
-
-  /**
-   * Иконка и описание обычного файла.
-   *
-   * Тоже sidecar: во frontmatter свободного файла плагину писать нечего —
-   * он должен остаться таким, каким был бы без плагина.
-   */
-  async commandSetFileIcon(path: string): Promise<void> {
-    const current = this.meta.get(path)?.icon;
-    const chosen = await pickIcon(this.app, current, 'file', 'по расширению файла');
-    if (chosen === undefined) return;
-    await this.runOp(
-      () => patchFile(this.ops(), path, { icon: chosen }),
-      chosen === null ? 'Вернулась иконка по умолчанию' : `Иконка: ${chosen}`,
-    );
-  }
-
-  async commandSetFileDescription(path: string): Promise<void> {
-    const current = this.meta.get(path)?.description ?? '';
-    const next = await prompt(this.app, 'Описание файла', current, 'Сохранить');
-    if (next === null) return;
-    await this.runOp(
-      () => patchFile(this.ops(), path, { description: next }),
-      next.trim() === '' ? 'Описание убрано' : 'Описание сохранено',
-    );
-  }
-
-  /** Метка узла: цветная точка в дереве. Пусто — точки нет вовсе. */
-  async commandSetLabel(uid: string, color: string | null): Promise<void> {
-    const node = this.index.get(uid);
-    if (!node) return;
-    await this.runOp(
-      () => patchNode(this.ops(), node, { label: color }),
-      color ? `Метка: ${labelTitle(color)}` : 'Метка снята',
-    );
-  }
-
-  /**
-   * Порядок строк для одного уровня. `null` возвращает уровень к умолчанию.
-   *
-   * Сортировка хранится рядом с папкой и действует только на её прямое
-   * содержимое: выбор в одном месте не должен перетряхивать всё дерево.
-   */
-  /**
-   * Порядок строк.
-   *
-   * Корень — это и есть общая настройка, а не «ещё один уровень со своим
-   * порядком». Пока он писался в реестр отдельной записью, эта запись навсегда
-   * перекрывала выбор в настройках: человек менял значение в настройках, и
-   * ничего не происходило.
-   */
-  async commandSetSort(scope: string, mode: string | null): Promise<void> {
-    if (isVaultRoot(scope)) {
-      this.settings.sortMode = isSortMode(mode) ? mode : DEFAULT_SORT;
-      this.meta.remove('');
-      await this.persist();
-      this.requestRender();
-      new Notice(`Порядок по умолчанию: ${sortLabel(this.settings.sortMode)}`, 3000);
-      return;
-    }
-
-    await this.runOp(
-      () => patchFolder(this.ops(), scope, { sort: mode }),
-      mode && isSortMode(mode) ? `Порядок: ${sortLabel(mode)}` : 'Порядок как по умолчанию',
-    );
-    this.requestRender();
-  }
-
-  /** Папки и узлы, у которых задан свой порядок. */
   ownSortScopes(): string[] {
-    return this.meta.paths().filter((path) => path !== '' && isSortMode(this.meta.get(path)?.sort));
+    return metaCommands.ownSortScopes(this);
   }
 
-  /** Снять персональный порядок со всех уровней разом. */
-  async commandResetAllSorts(): Promise<void> {
-    const scopes = this.ownSortScopes();
-    if (scopes.length === 0) {
-      new Notice('Своего порядка нет ни у одной папки', 3000);
-      return;
-    }
-    for (const scope of scopes) this.meta.patch(scope, { sort: null });
-    await this.persist();
-    this.index.rebuild();
-    this.requestRender();
-    new Notice(`Свой порядок снят: ${scopes.length}`, 4000);
+  commandResetAllSorts(): Promise<void> {
+    return metaCommands.commandResetAllSorts(this);
   }
 
-  /** Метка обычного файла — рядом с ним, чтобы сам файл остался чистым. */
-  async commandSetFileLabel(path: string, color: string | null): Promise<void> {
-    await this.runOp(
-      () => patchFile(this.ops(), path, { label: color }),
-      color ? `Метка: ${labelTitle(color)}` : 'Метка снята',
-    );
+  commandSetFileLabel(path: string, color: string | null): Promise<void> {
+    return metaCommands.commandSetFileLabel(this, path, color);
   }
 
-  /** Метка папки — хранится в sidecar и остаётся за ней. */
-  async commandSetFolderLabel(folderPath: string, color: string | null): Promise<void> {
-    await this.runOp(
-      () => patchFolder(this.ops(), folderPath, { label: color }),
-      color ? `Метка: ${labelTitle(color)}` : 'Метка снята',
-    );
+  commandSetFolderLabel(folderPath: string, color: string | null): Promise<void> {
+    return metaCommands.commandSetFolderLabel(this, folderPath, color);
   }
 
-  /** Короткое описание — то, что видно в дереве при наведении. */
-  async commandEditDescription(uid: string): Promise<void> {
-    const node = this.index.get(uid);
-    if (!node) return;
-    const next = await prompt(this.app, 'Описание узла', node.description ?? '', 'Сохранить');
-    if (next === null) return;
-    await this.runOp(
-      () => patchNode(this.ops(), node, { description: next }),
-      next.trim() === '' ? 'Описание убрано' : 'Описание сохранено',
-    );
+  commandEditDescription(uid: string): Promise<void> {
+    return metaCommands.commandEditDescription(this, uid);
   }
 
-  async commandEditFolderDescription(folderPath: string): Promise<void> {
-    const storage = this.index.storageAt(folderPath);
-    const next = await prompt(this.app, 'Описание папки', storage?.description ?? '', 'Сохранить');
-    if (next === null) return;
-    await this.runOp(
-      () => patchFolder(this.ops(), folderPath, { description: next }),
-      next.trim() === '' ? 'Описание убрано' : 'Описание сохранено',
-    );
+  commandEditFolderDescription(folderPath: string): Promise<void> {
+    return metaCommands.commandEditFolderDescription(this, folderPath);
   }
 
-  /**
-   * Сменить тип документа. Уровень при этом не меняется: тип — про содержимое,
-   * уровень — про положение в дереве.
-   */
-  async commandChangeForm(uid: string): Promise<void> {
-    const node = this.index.get(uid);
-    if (!node || node.kind === 'canvas') return;
-
-    const picked = await choose<DocFormName>(
-      this.app,
-      'Тип документа',
-      DOC_FORMS.map((f) => ({ value: f.name, label: f.label, description: f.hint })),
-    );
-    if (!picked) return;
-
-    await this.runOp(
-      () => patchNode(this.ops(), node, { form: picked }),
-      `Тип: ${formLabel(picked)}`,
-    );
+  commandChangeForm(uid: string): Promise<void> {
+    return metaCommands.commandChangeForm(this, uid);
   }
 
-  /**
-   * §4.3 — обычная папка внутри узла: вложения, картинки, кодовый проект.
-   * `_index.md` она не получает, поэтому узлом не становится.
-   */
-  async commandCreateFolder(parentUid: string): Promise<void> {
-    const parent = this.index.get(parentUid);
-    if (!parent) return;
-    const name = await prompt(this.app, 'Название папки', '', 'Создать');
-    if (!name) return;
-    await this.createFolderUnder(parent, name);
+  commandProperties(target: CreateTarget): Promise<void> {
+    return metaCommands.commandProperties(this, target);
   }
 
-  private async createFolderUnder(
-    parent: HNode,
-    name: string,
-    icon?: string,
-    description?: string,
-    label?: string,
-  ): Promise<void> {
-    await this.runOp(async () => {
-      // Папка обязана лежать внутри контейнера, значит лист сперва становится папкой (§7.1).
-      const container = parent.folderPath ? parent : await promote(this.ops(), parent);
-      if (!container.folderPath) throw new NsError('PROMOTE_FAILED', parent.path);
-      return createStorageFolder(this.ops(), container.folderPath, name, {
-        icon: icon ?? null,
-        description: description ?? null,
-        label: label ?? null,
-      });
-    }, `Создана папка «${name}»`);
-  }
-
-  /** Подпапка внутри уже существующей папки-хранилища. */
-  async commandCreateFolderAt(folderPath: string): Promise<void> {
-    const name = await prompt(this.app, 'Название папки', '', 'Создать');
-    if (!name) return;
-    await this.runOp(() => createStorageFolder(this.ops(), folderPath, name), `Создана папка «${name}»`);
-  }
-
-  /** Предпросмотр итогового пути — заменяет прежнюю подсказку про уровень схемы. */
-  private previewPath(
-    spacePath: string,
-    parent: HNode | null,
-    draft: { what: CreateKind; title: string },
-  ): string {
-    const space = this.index.spaceFor(parent ? parent.path : spacePath);
-    const numberPrefix = space ? space.numberPrefix : this.settings.numberPrefix;
-    const siblings = parent ? this.index.children(parent.uid) : this.index.roots();
-    const order = nextOrder(siblings.filter((n) => !parent || n.parentUid === parent.uid));
-    const base = parent ? (parent.folderPath ?? stripExtension(parent.path)) : normalizePath(spacePath);
-
-    // Папка номера не получает: она не участвует в порядке узлов.
-    const name =
-      draft.what === 'folder' ? sanitizeFileName(draft.title) : childFileName(draft.title, order, numberPrefix);
-    if (draft.what === 'folder') return joinPath(base, name);
-    if (draft.what === 'canvas') return joinPath(base, `${name}.canvas`);
-
-    // Своя папка — только у узла. Документ остаётся листом на любом уровне.
-    const asContainer = draft.what === 'node';
-    if (!asContainer) return joinPath(base, `${name}.md`);
-    const folder = joinPath(base, name);
-    return joinPath(folder, containerFileName(folder, this.settings.indexNaming, this.settings.indexFileName));
-  }
-
-  private pathTaken(path: string): boolean {
-    return this.app.vault.getAbstractFileByPath(normalizePath(path)) !== null;
-  }
-
-  /**
-   * Одно окно свойств для любого объекта дерева.
-   *
-   * Раньше имя, описание, иконка и цвета правились четырьмя разными диалогами.
-   * Здесь всё сразу, с предпросмотром строки, и запись идёт туда, где у этого
-   * вида объектов вообще есть место: узлу — во frontmatter, папке и обычному
-   * файлу — в реестр.
-   */
-  async commandProperties(target: CreateTarget): Promise<void> {
-    if (target.type === 'node') return this.nodeProperties(target.uid);
-    if (target.type === 'folder') return this.pathProperties(target.path, true);
-    return undefined;
-  }
-
-  private async nodeProperties(uid: string): Promise<void> {
-    const node = this.index.get(uid);
-    if (!node) return;
-
-    const schema = this.index.schemaFor(node.spacePath);
-    const level = schema.level(node.typeName);
-    const currentName = node.folderPath ? basename(node.folderPath) : stem(node.path);
-
-    const answer = await askProperties(this.app, {
-      title: 'Свойства узла',
-      subtitle: `${node.path} · ${level?.label ?? node.typeName}`,
-      fallbackIcon: level?.icon ?? 'file-text',
-      value: {
-        name: currentName,
-        description: node.description ?? '',
-        icon: node.icon,
-        label: node.label,
-        titleColor: node.titleColor,
-        labelOwn: node.labelOwn === true,
-      },
-    });
-    if (!answer) return;
-
-    // Сперва «мягкие» свойства: переименование меняет путь, и узел пришлось бы
-    // перечитывать. Порядок ровно поэтому такой, а не наоборот.
-    await this.runOp(
-      () =>
-        patchNode(this.ops(), node, {
-          description: answer.description,
-          icon: answer.icon ?? null,
-          label: answer.label ?? null,
-          titleColor: answer.titleColor ?? null,
-          labelOwn: answer.labelOwn ? true : null,
-        }),
-      '',
-    );
-
-    if (answer.name && answer.name !== currentName) await this.renameNodeTo(node.uid, answer.name);
-    new Notice('Свойства сохранены', 2500);
-  }
-
-  /** Свойства папки или обычного файла: всё хранится в реестре. */
-  private async pathProperties(path: string, isFolder: boolean): Promise<void> {
-    const meta = this.meta.get(normalizePath(path));
-    const storage = isFolder ? this.index.storageAt(path) : null;
-    const currentName = isFolder ? basename(path) : stem(path);
-
-    const answer = await askProperties(this.app, {
-      title: isFolder ? 'Свойства папки' : 'Свойства файла',
-      subtitle: path,
-      fallbackIcon: isFolder ? FOLDER_ICON : 'file',
-      value: {
-        name: currentName,
-        description: storage?.description ?? meta?.description ?? '',
-        icon: storage?.icon ?? meta?.icon,
-        label: storage?.label ?? meta?.label,
-        titleColor: storage?.titleColor ?? meta?.titleColor,
-        labelOwn: (storage?.labelOwn ?? (meta?.labelOwn === 'true')) === true,
-      },
-    });
-    if (!answer) return;
-
-    const patch = {
-      description: answer.description,
-      icon: answer.icon ?? null,
-      label: answer.label ?? null,
-      titleColor: answer.titleColor ?? null,
-      labelOwn: answer.labelOwn ? true : null,
-    };
-    await this.runOp(
-      () => (isFolder ? patchFolder(this.ops(), path, patch) : patchFile(this.ops(), path, patch)),
-      '',
-    );
-
-    if (answer.name && answer.name !== currentName) await this.renamePathTo(path, answer.name, isFolder);
-    new Notice('Свойства сохранены', 2500);
-  }
-
-  /** Свойства обычного файла — отдельный вход из меню строки. */
-  async commandFileProperties(path: string): Promise<void> {
-    await this.pathProperties(path, false);
-  }
-
-  /**
-   * Удаление одного объекта или пачки — как в проводнике Obsidian.
-   *
-   * Через `fileManager.trashFile`, если он есть: только он уважает настройку
-   * «Удалённые файлы» (системная корзина / `.trash` внутри vault / насовсем).
-   * Собственный `vault.trash` этой настройки не знает и всегда решает за
-   * человека, поэтому он — только запасной путь.
-   *
-   * Вложенное не удаляем дважды: если в списке есть и папка, и файл внутри неё,
-   * файл уйдёт вместе с папкой, а повторное обращение упало бы с ошибкой.
-   */
-  async commandDelete(paths: string[]): Promise<number> {
-    const items = paths
-      .map((p) => this.app.vault.getAbstractFileByPath(normalizePath(p)))
-      .filter((f): f is TAbstractFile => f !== null)
-      .filter((f, _i, all) => !all.some((other) => other !== f && isInside(other.path, f.path)));
-    if (items.length === 0) return 0;
-
-    const folders = items.filter((f) => f instanceof TFolder).length;
-    const what =
-      items.length === 1
-        ? `«${basename(items[0].path)}»`
-        : `${items.length} ${plural(items.length, 'объект', 'объекта', 'объектов')}`;
-    const note = folders > 0 ? ' Папки удаляются вместе с содержимым.' : '';
-    const confirmed = await confirmAction(
-      this.app,
-      'Удалить?',
-      `Будет удалено: ${what}.${note} Вернуть можно командой «Отменить последнее действие».`,
-      'Удалить',
-    );
-    if (!confirmed) return 0;
-
-    const moved = await trashItems(this.ops(), items);
-    // По префиксу и только после снимка в `TrashedItem`: отмена вернёт файлы
-    // вместе с метками, иконками и описаниями — и своих, и вложенных.
-    for (const item of moved) this.meta.removeSubtree(normalizePath(item.from));
-
-    await this.persist();
-    this.index.rebuild();
-    this.requestRender();
-
-    if (moved.length > 0) {
-      const label =
-        moved.length === 1
-          ? `Удалено: «${basename(moved[0].from)}»`
-          : `Удалено: ${moved.length} ${plural(moved.length, 'объект', 'объекта', 'объектов')}`;
-      this.undoStack.push(label, async () => {
-        const back = await restoreItems(this.ops(), moved);
-        this.index.rebuild();
-        this.requestRender();
-        new Notice(back === 0 ? 'Возвращать оказалось нечего' : `Возвращено: ${back}`, 4000);
-      });
-    }
-
-    new Notice(
-      moved.length === 1 ? 'Удалено — можно отменить' : `Удалено объектов: ${moved.length} — можно отменить`,
-      4000,
-    );
-    return moved.length;
-  }
-
-  /**
-   * Отмена последнего действия с файлами.
-   *
-   * Obsidian отменяет правки текста, но не перемещение, переименование и
-   * удаление: промахнулся папкой — возвращай руками. Стек держит обратное
-   * действие для каждой операции, как в IDE.
-   */
-  async commandUndo(): Promise<void> {
-    const next = this.undoStack.peek();
-    if (!next) {
-      new Notice('Отменять нечего', 3000);
-      return;
-    }
-    try {
-      const label = await this.undoStack.undo();
-      new Notice(label ? `Отменено: ${label}` : 'Отменено', 4000);
-    } catch (err) {
-      console.error('[neuro-structure] отмена не удалась', err);
-      new Notice(`Отменить не удалось: ${(err as Error).message}`, 6000);
-    }
-  }
-
-  /**
-   * Запомнить переезд, чтобы его можно было отменить.
-   *
-   * Зовётся из всех мест, меняющих путь по воле человека: перетаскивание,
-   * перемещение через окно, переименование.
-   */
-  rememberMove(label: string, from: string, to: string): void {
-    if (from === to) return;
-    this.undoStack.push(label, async () => {
-      const item = this.app.vault.getAbstractFileByPath(normalizePath(to));
-      if (!item) throw new NsError('FILE_NOT_FOUND', to);
-      if (item instanceof TFolder && this.index.containerFile(normalizePath(to))) {
-        /*
-         * Папка-узел: файл-контейнер обязан ехать вместе с папкой («сперва
-         * файл, потом папка»). Голый renameFile оставлял внутри файл с новым
-         * именем — папка переставала быть контейнером, узел исчезал из дерева.
-         */
-        await renameFolderNode(this.ops(), normalizePath(to), from);
-      } else {
-        await this.lock.withSuppressed(() => this.app.fileManager.renameFile(item, from));
-      }
-      this.index.touch(to);
-      this.index.touch(from);
-      this.index.rebuild();
-      this.requestRender();
-    });
-  }
-
-  /** Переименование узла: папка и файл-узел идут вместе и в правильном порядке. */
-  private async renameNodeTo(uid: string, next: string): Promise<void> {
-    const node = this.index.get(uid);
-    if (!node) return;
-    await this.runOp(async () => {
-      const parentDir = dirname(node.folderPath ?? node.path);
-      if (node.folderPath) {
-        const from = node.folderPath;
-        const container = await renameFolderNode(this.ops(), from, joinPath(parentDir, next));
-        this.rememberMove(`Переименование «${basename(from)}»`, from, joinPath(parentDir, next));
-        return this.index.byFilePath(container);
-      }
-      const target = this.app.vault.getFileByPath(node.path);
-      if (!target) throw new NsError('FILE_NOT_FOUND', node.path);
-      const dest = joinPath(parentDir, `${next}${node.kind === 'canvas' ? '.canvas' : '.md'}`);
-      // §15.9 — именно fileManager.renameFile: он чинит [[ссылки]] во всём vault.
-      await this.lock.withSuppressed(() => this.app.fileManager.renameFile(target, dest));
-      this.index.moveUidHint(node.path, dest);
-      this.index.touch(node.path);
-      this.index.touch(dest);
-      return this.index.byFilePath(dest);
-    }, '');
-  }
-
-  /** Переименование папки или обычного файла. */
-  private async renamePathTo(path: string, next: string, isFolder: boolean): Promise<void> {
-    const item = this.app.vault.getAbstractFileByPath(normalizePath(path));
-    if (!item) return;
-    const ext = isFolder ? '' : extname(path);
-    const dest = joinPath(dirname(path), `${next}${ext}`);
-    if (this.app.vault.getAbstractFileByPath(dest)) {
-      new Notice(`«${next}» уже существует`, 4000);
-      return;
-    }
-    await this.runOp(async () => {
-      // Как и все свои записи — под подавлением: иначе guard принимает
-      // собственное переименование за чужое и гонит его через onMoved.
-      await this.lock.withSuppressed(() => this.app.fileManager.renameFile(item, dest));
-      this.rememberMove(`Переименование «${basename(path)}»`, normalizePath(path), normalizePath(dest));
-      this.index.touch(dirname(path));
-      this.index.touch(normalizePath(dest));
-      return dest;
-    }, '');
-  }
-
-  async commandRename(uid: string): Promise<void> {
-    const node = this.index.get(uid);
-    if (!node) return;
-    const currentName = node.folderPath ? basename(node.folderPath) : stem(node.path);
-    const next = await prompt(this.app, 'Новое имя', currentName, 'Переименовать');
-    if (!next || next === currentName) return;
-
-    await this.runOp(async () => {
-      const parentDir = dirname(node.folderPath ?? node.path);
-
-      if (node.folderPath) {
-        // Папка и файл-узел внутри переименовываются вместе: сперва файл,
-        // иначе папка на миг перестаёт быть контейнером.
-        const container = await renameFolderNode(this.ops(), node.folderPath, joinPath(parentDir, next));
-        return this.index.byFilePath(container);
-      }
-
-      const target = this.app.vault.getFileByPath(node.path);
-      if (!target) throw new NsError('FILE_NOT_FOUND', node.path);
-      const dest = joinPath(parentDir, `${next}${node.kind === 'canvas' ? '.canvas' : '.md'}`);
-      // §15.9 — именно fileManager.renameFile: он чинит [[ссылки]] во всём vault.
-      await this.lock.withSuppressed(() => this.app.fileManager.renameFile(target, dest));
-      this.index.moveUidHint(node.path, dest);
-      this.index.touch(node.path);
-      this.index.touch(dest);
-      return this.index.byFilePath(dest);
-    }, `Переименовано в «${next}»`);
-  }
-
-  async commandNudge(uid: string, delta: number): Promise<void> {
-    const node = this.index.get(uid);
-    if (!node) return;
-    await this.runOp(() => nudge(this.ops(), node, delta), '');
-  }
-
-  /**
-   * §4.3 — «Превратить в узел».
-   *
-   * Если папка лежит внутри обычной папки, узлом она стать не может, пока
-   * узлами не станут все звенья выше (ADR-9). Раньше плагин молча создавал
-   * `_index.md` и рапортовал об успехе, которого не было; теперь он честно
-   * показывает, что именно придётся превратить, и спрашивает.
-   */
-  async commandToNode(folderPath: string): Promise<void> {
-    const plan = this.index.containerPlan(folderPath);
-    if (!plan) {
-      new Notice(
-        'Папка вне управляемого пространства. Сделайте пространством её саму ' +
-          'или папку выше — пункт «Сделать пространством» в меню папки.',
-        7000,
-      );
-      return;
-    }
-
-    const schema = this.index.schemaFor(this.index.spaceFor(folderPath)?.path ?? '');
-    if (!schema.depthAllowed(plan.depth)) {
-      new Notice(
-        `Глубина ${plan.depth + 1} выходит за пределы схемы (${schema.levels.length} уровней).`,
-        6000,
-      );
-      return;
-    }
-
-    let includeAncestors = false;
-    if (plan.missing.length > 0) {
-      const names = plan.missing.map((m) => basename(m.path)).join(' → ');
-      const answer = await choose<'chain' | 'cancel'>(this.app, 'Цепочка узлов прервана', [
-        {
-          value: 'chain',
-          label: `Превратить вместе с: ${names}`,
-          description: 'узел достижим только по непрерывной цепочке от корня пространства',
-        },
-        { value: 'cancel', label: 'Отмена', description: 'оставить как есть' },
-      ]);
-      if (answer !== 'chain') return;
-      includeAncestors = true;
-    }
-
-    await this.runOp(async () => {
-      const created = await convertFolderToNode(
-        this.ops(),
-        folderPath,
-        ({ typeName, title, uid }) => noteBody({ uid, type: typeName, order: 10, parentUid: null, title }),
-        { includeAncestors },
-      );
-      // Родитель известен только после реиндексации — дописываем зеркало (§4.2).
-      const node = this.index.byFilePath(created);
-      if (!node) throw new NsError('CONVERT_FAILED', folderPath);
-      if (node.parentUid) await syncMirror(this.ops(), node.path, node.parentUid, node.order);
-      await this.repairChildMirrors(node.uid);
-      return node;
-    }, 'Папка превращена в узел');
-  }
-
-  /**
-   * Чинит зеркало `ns-parent` у детей, если оно разошлось с путём.
-   *
-   * Нужно, когда узлом стала папка, внутри которой уже лежали файлы с чужим
-   * `ns-parent` — например, оставшиеся от прежнего узла. Правим только то,
-   * что индекс сам пометил как расхождение (§4.2).
-   */
-  private async repairChildMirrors(uid: string): Promise<void> {
-    for (const child of this.index.children(uid)) {
-      if (child.kind !== 'note') continue;
-      if (!child.violations.some((v) => v.code === 'PARENT_MISMATCH')) continue;
-      await syncMirror(this.ops(), child.path, child.parentUid, child.order);
-    }
-  }
-
-  /** §4.3 — обратная операция. Детей не трогаем. */
-  async commandToStorage(uid: string): Promise<void> {
-    const node = this.index.get(uid);
-    if (!node) return;
-    await this.runOp(() => convertNodeToStorage(this.ops(), node), 'Узел превращён в хранилище');
+  commandFileProperties(path: string): Promise<void> {
+    return metaCommands.commandFileProperties(this, path);
   }
 
   /**
@@ -2271,44 +875,6 @@ export default class NeuroStructurePlugin extends Plugin {
     } catch {
       // недокументированный API — молча обходимся без подсказки
     }
-  }
-
-  /**
-   * Приём файлов, перетащенных из системы. Копируются как есть, включая
-   * двоичные: заметочник должен уметь принять картинку и pdf так же просто,
-   * как это делает проводник.
-   */
-  async importExternalFiles(files: File[], targetFolder: string): Promise<number> {
-    let added = 0;
-    for (const file of files) {
-      const dest = uniquePath(this.app, joinPath(targetFolder, sanitizeFileName(file.name)));
-      try {
-        const data = await file.arrayBuffer();
-        await this.lock.withSuppressed(() => this.app.vault.createBinary(dest, data));
-        added++;
-      } catch (err) {
-        new Notice(`Не удалось добавить «${file.name}»: ${(err as Error).message}`, 6000);
-      }
-    }
-    if (added > 0) {
-      this.index.touch(targetFolder);
-      this.requestRender();
-    }
-    return added;
-  }
-
-  /**
-   * Перенести записи sidecar со старого пути на новый — вместе со всем, что
-   * лежало внутри переименованной папки.
-   */
-  private async remapSidecar(oldPath: string, newPath: string): Promise<void> {
-    const from = normalizePath(oldPath);
-    const to = normalizePath(newPath);
-    if (from === to) return;
-
-    if (!this.meta.remap(from, to)) return;
-    await this.persist();
-    this.requestRender();
   }
 
   /**
@@ -2369,14 +935,8 @@ export default class NeuroStructurePlugin extends Plugin {
       .filter((v): v is ReadView => v instanceof ReadView);
   }
 
-  private async openNode(node: HNode | null): Promise<void> {
-    if (!node) return;
-    const file = this.app.vault.getFileByPath(node.path);
-    if (file) await this.app.workspace.getLeaf(false).openFile(file);
-  }
-
   /** Единая обёртка: ошибки операции превращаются в Notice, дерево перерисовывается. */
-  private async runOp<T>(fn: () => Promise<T>, successMessage: string): Promise<T | null> {
+  async runOp<T>(fn: () => Promise<T>, successMessage: string): Promise<T | null> {
     try {
       const result = await fn();
       if (successMessage) new Notice(successMessage, 3000);
@@ -2393,52 +953,10 @@ export default class NeuroStructurePlugin extends Plugin {
   }
 }
 
-/**
- * Что предложить в окне создания. `kind`, заданный пунктом меню, сужает
- * список до одного варианта; иначе решает схема уровня плюс папка.
- */
-function allowedForKind(
-  kind: NodeKind | undefined,
-  levelKinds: NodeKind[],
-  canHaveChildren: boolean,
-): CreateKind[] {
-  if (kind === 'canvas') return ['canvas'];
-  if (kind === 'note') return canHaveChildren ? ['document', 'node'] : ['document'];
-
-  const out: CreateKind[] = ['document'];
-  // «Узел» предлагаем только там, где схема разрешает следующий уровень:
-  // обещать вложенность, которой не будет, хуже, чем не предлагать её вовсе.
-  if (canHaveChildren) out.push('node');
-  if (levelKinds.includes('canvas')) out.push('canvas');
-  out.push('folder');
-  return out;
-}
-
-/** Ответ окна создания → спецификация узла для ops. */
-function toSpec(answer: CreateResult): NodeSpec {
-  return {
-    // «Узел» — со своей папкой, «Документ» — лист. Единое правило на всех
-    // уровнях, включая верхний: раньше наверху документ молча становился папкой.
-    container: answer.what === 'node',
-    kind: answer.what === 'canvas' ? 'canvas' : 'note',
-    titleColor: answer.titleColor ?? null,
-    labelOwn: answer.labelOwn ? true : null,
-    title: answer.title,
-    form: answer.form,
-    icon: answer.icon ?? null,
-    description: answer.description ?? null,
-    label: answer.label ?? null,
-  };
-}
-
 /** Чистит тег от решётки, скобок и кавычек, которые приносит YAML. */
 function add(set: Set<string>, raw: string): void {
   const tag = raw.trim().replace(/^[#[\]'"]+/, '').replace(/[[\]'",]+$/, '').trim();
   if (tag !== '') set.add(tag);
-}
-
-function stripExtension(path: string): string {
-  return joinPath(dirname(path), stem(path));
 }
 
 function explainError(err: NsError): string {
