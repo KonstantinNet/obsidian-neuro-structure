@@ -31,9 +31,13 @@ interface Harness {
   reindex(): void;
 }
 
-function harness(spaces = [space('K')], over: Partial<NsSettings> = {}): Harness {
+function harness(
+  spaces = [space('K')],
+  over: Partial<NsSettings> = {},
+  naming: 'fixed' | 'folder' = 'fixed',
+): Harness {
   const app = new FakeApp();
-  const settings: NsSettings = { ...structuredClone(DEFAULT_SETTINGS), indexNaming: 'fixed', ...over };
+  const settings: NsSettings = { ...structuredClone(DEFAULT_SETTINGS), indexNaming: naming, ...over };
 
   const meta = new MetaRegistry();
 
@@ -48,7 +52,7 @@ function harness(spaces = [space('K')], over: Partial<NsSettings> = {}): Harness
     folderMeta: (path) => meta.get(path),
   };
 
-  const index = new HierarchyIndex(host, config(spaces, { exceptions: settings.exceptions }));
+  const index = new HierarchyIndex(host, config(spaces, { exceptions: settings.exceptions, indexNaming: naming }));
   const ctx: OpsContext = {
     app: app as unknown as App,
     index,
@@ -535,5 +539,80 @@ describe('снятие числовых префиксов', () => {
     await createChild(h.ctx, book, { kind: 'note', title: 'Первая' });
     await stripNumberPrefixes(h.ctx);
     expect(await stripNumberPrefixes(h.ctx)).toBe(0);
+  });
+});
+
+/*
+ * Регрессии ревью: баги, найденные при сверке с умолчанием продакшена
+ * (`indexNaming: 'folder'`) и с реальными сценариями отмены.
+ */
+describe('ревью — регрессии ops', () => {
+  it('demote работает при именовании файла-узла по папке (умолчание)', async () => {
+    const h = harness([space('K', { numberPrefix: false })], {}, 'folder');
+    h.reindex();
+    const book = await createRoot(h.ctx, 'K', { kind: 'note', title: 'Книга' });
+    expect(book.path).toBe('K/Книга/Книга.md');
+
+    const leaf = await demote(h.ctx, book);
+    expect(leaf.folderPath).toBe(null);
+    expect(leaf.path).toBe('K/Книга.md');
+  });
+
+  it('перестановка корней не затирает sidecar канваса', async () => {
+    const h = harness([space('K', { numberPrefix: false })]);
+    h.reindex();
+    await createRoot(h.ctx, 'K', { kind: 'note', title: 'Книга' });
+    const canvas = await createRoot(h.ctx, 'K', {
+      kind: 'canvas',
+      title: 'Карта',
+      icon: 'star',
+      description: 'важная',
+    });
+
+    await nudge(h.ctx, h.index.get(canvas.uid)!, -1);
+
+    const meta = h.ctx.meta.get(canvas.path);
+    expect(meta?.icon).toBe('star');
+    expect(meta?.description).toBe('важная');
+    expect(meta?.uid).toBe(canvas.uid);
+    expect(h.index.roots().map((r) => r.uid)).toEqual([canvas.uid, h.index.roots()[1].uid]);
+  });
+
+  it('отмена удаления возвращает записи реестра метаданных', async () => {
+    const h = harness();
+    h.app.seed('K/Папка/файл.md', 'текст');
+    h.reindex();
+    h.ctx.meta.set('K/Папка', { label: 'blue' });
+    h.ctx.meta.set('K/Папка/файл.md', { icon: 'star' });
+
+    const { trashItems, restoreItems } = await import('../src/ops/trash');
+    type Trashable = Parameters<typeof trashItems>[1][number];
+    const folder = h.app.vault.getAbstractFileByPath('K/Папка') as unknown as Trashable;
+    const moved = await trashItems(h.ctx, [folder]);
+    // Как в живом приложении: отложенные delete-события вычищают реестр.
+    h.ctx.meta.removeSubtree('K/Папка');
+    expect(h.ctx.meta.get('K/Папка')).toBe(null);
+
+    const restored = await restoreItems(h.ctx, moved);
+    expect(restored).toBe(1);
+    expect(h.app.exists('K/Папка/файл.md')).toBe(true);
+    expect(h.ctx.meta.get('K/Папка')?.label).toBe('blue');
+    expect(h.ctx.meta.get('K/Папка/файл.md')?.icon).toBe('star');
+  });
+
+  it('от десяти детей префиксы выравниваются до трёх цифр', async () => {
+    const h = harness();
+    h.reindex();
+    const book = await createRoot(h.ctx, 'K', { kind: 'note', title: 'Книга' });
+    for (let i = 1; i <= 10; i++) {
+      await createChild(h.ctx, h.index.get(book.uid)!, { kind: 'note', title: `Глава ${i}` });
+    }
+    const parent = h.index.get(book.uid)!;
+    await applyOrder(h.ctx, parent, h.index.children(parent.uid).map((c) => c.uid));
+
+    const names = h.index.children(parent.uid).map((c) => basename(c.folderPath ?? c.path));
+    // '100' лексикографически меньше '20': без общей ширины порядок на диске расползался.
+    expect(names[0].startsWith('010 ')).toBe(true);
+    expect(names[9].startsWith('100 ')).toBe(true);
   });
 });

@@ -19,10 +19,11 @@ import { FakeApp } from './stubs/fake-app';
 import { TFolder } from './stubs/obsidian';
 import { config, space } from './fixtures';
 
-function harness(seed: (app: FakeApp) => void) {
+function harness(seed: (app: FakeApp) => void, naming: 'fixed' | 'folder' = 'fixed') {
   const app = new FakeApp();
   seed(app);
   const settings = structuredClone(DEFAULT_SETTINGS);
+  settings.indexNaming = naming;
   const host: IndexHost = {
     listAll: () => app.vault.getAllLoadedFiles().map((f) => ({ path: f.path, isFolder: f instanceof TFolder })),
     frontmatter: (path) => {
@@ -33,7 +34,7 @@ function harness(seed: (app: FakeApp) => void) {
     folderMeta: () => null,
   };
   const meta = new MetaRegistry();
-  const index = new HierarchyIndex(host, config([space('Знания')]));
+  const index = new HierarchyIndex(host, config([space('Знания')], { indexNaming: naming }));
   index.rebuild();
   const ctx: OpsContext = {
     app: app as unknown as App,
@@ -119,5 +120,18 @@ describe('VaultGuard.inspect', () => {
       app.seed('Знания/Книга/Глава/схема.png', 'PNG');
     });
     expect(h.guard.inspect('Знания/Книга/Глава/схема.png')).toEqual([]);
+  });
+});
+
+describe('ревью — регрессии guard', () => {
+  it('при именовании по папке нарушения папки-узла видны guard-у', () => {
+    const h = harness((app) => {
+      app.seed('Знания/Книга/Книга.md', '---\nns-uid: B\n---\n');
+      app.seed('Знания/Книга/Глава/Глава.md', '---\nns-uid: CH\nns-parent: ЧУЖОЙ\n---\n');
+    }, 'folder');
+    // Раньше guard искал в папке только `_index.md` и перенос папки-узла
+    // проходил вовсе без проверок.
+    const verdicts = h.guard.inspect('Знания/Книга/Глава');
+    expect(verdicts.map((v) => v.violation.code)).toEqual(['PARENT_MISMATCH']);
   });
 });
