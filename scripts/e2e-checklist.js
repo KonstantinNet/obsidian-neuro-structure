@@ -1,4 +1,7 @@
 (async () => {
+  // Закрываем по-настоящему (клик по фону резолвит промисы модалок), остатки — руками.
+  for (const el of [...document.querySelectorAll('.modal-container .modal-bg')]) el.click();
+  await new Promise((r) => setTimeout(r, 250));
   for (const el of [...document.querySelectorAll('.modal-container')]) el.remove();
   await app.plugins.disablePlugin('neuro-structure');
   await app.plugins.enablePlugin('neuro-structure');
@@ -8,9 +11,19 @@
   const ok = (k, v) => { R[k] = v; };
 
   const mk = async (fn, ...answers) => {
+    window.__nsStep = 'mk(' + answers.join(',') + ') после: ' + Object.keys(R).slice(-1);
     const done = fn();
     for (const a of answers) a.startsWith('#') ? await NS.choose(a.slice(1)) : await NS.prompt(a);
-    await done; await NS.sleep(250);
+    /*
+     * Ожидание ограничено: вечно висящая команда превращалась в CDP-таймаут
+     * драйвера и «зомби»-прогон в странице. Пусть лучше упадёт с понятным
+     * текстом — какая команда и на каком шаге.
+     */
+    await Promise.race([
+      done,
+      NS.sleep(15000).then(() => { throw new Error('mk: команда не завершилась за 15 с — ' + window.__nsStep); }),
+    ]);
+    await NS.sleep(250);
   };
   const node = (t) => p.index.snapshot().nodes.find(n => n.title === t);
   // Имя файла-узла зависит от соглашения (§ «имя файла-узла»), поэтому пути
@@ -180,6 +193,8 @@
     const result = has('Описание') && has('Иконка') && has('Метка') && has('Цвет названия')
       && document.querySelectorAll('.ns-create .ns-label-strip').length === 2
       && document.querySelectorAll('.ns-create .ns-icon-cell').length > 0;
+    for (const el of [...document.querySelectorAll('.modal-container .modal-bg')]) el.click();
+    await NS.sleep(200);
     for (const el of [...document.querySelectorAll('.modal-container')]) el.remove();
     done.catch(() => {});
     await NS.sleep(250);

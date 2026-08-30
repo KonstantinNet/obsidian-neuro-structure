@@ -119,10 +119,16 @@ window.NS.row = (title) =>
 
 window.NS.notices = () => [...document.querySelectorAll('.notice')].map((n) => n.textContent);
 window.NS.closeModals = async () => {
-  // Синтетический Escape не проходит через keymap Obsidian, а кнопки закрытия
-  // в 1.13 нет — для гигиены теста снимаем контейнеры руками.
+  /*
+   * Сперва честно: клик по фону закрывает Modal через его жизненный цикл, и
+   * промис (askCreate/askUser) резолвится. Голый `el.remove()` оставлял промис
+   * висеть навсегда — вместе с ним висла и команда, которая его ждала.
+   * Снятие руками остаётся только страховкой для контейнеров без фона.
+   */
+  for (const el of [...document.querySelectorAll('.modal-container .modal-bg')]) el.click();
+  await window.NS.sleep(250);
   for (const el of [...document.querySelectorAll('.modal-container')]) el.remove();
-  await window.NS.sleep(200);
+  await window.NS.sleep(150);
   return document.querySelectorAll('.modal-container').length;
 };
 window.NS.reset = async () => {

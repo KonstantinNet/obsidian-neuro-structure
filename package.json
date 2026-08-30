@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.tests.json",
     "check:bundle": "node scripts/check-bundle.mjs",
     "e2e:helpers": "node scripts/obsidian-drive.mjs scripts/e2e-helpers.js",
-    "e2e": "node scripts/obsidian-drive.mjs scripts/e2e-checklist.js",
+    "e2e": "node scripts/obsidian-drive.mjs scripts/e2e-reload.js && sleep 8 && node scripts/obsidian-drive.mjs scripts/e2e-helpers.js && node scripts/obsidian-drive.mjs scripts/e2e-checklist.js",
     "version": "node scripts/version-bump.mjs",
     "lint": "eslint src"
   },
