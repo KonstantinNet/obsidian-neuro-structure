@@ -89,6 +89,7 @@ V=test-vault
 mkdir -p "$V/.obsidian/plugins/neuro-structure" "$V/.neuro" "$V/Знания" "$V/Работа"
 cp main.js manifest.json styles.css "$V/.obsidian/plugins/neuro-structure/"
 echo '["neuro-structure"]' > "$V/.obsidian/community-plugins.json"
+echo '{"alwaysUpdateLinks": true}' > "$V/.obsidian/app.json"
 cat > "$V/.neuro/spaces.yaml" <<'YAML'
 spaces:
   - path: "Знания"
@@ -102,6 +103,9 @@ spaces:
     zone: sync
 YAML
 ```
+
+В `app.json` тестового vault обязан лежать `{"alwaysUpdateLinks": true}` —
+см. грабли стенда ниже.
 
 В новом vault Obsidian включает «Ограниченный режим». Снимается из скрипта:
 `await app.plugins.setEnable(true); await app.plugins.enablePlugin('neuro-structure')`.
@@ -120,6 +124,17 @@ YAML
 - **Меню Obsidian под отладчиком не отрисовываются.** Ни `showAtMouseEvent`, ни
   синтетический `contextmenu` не дают ни одного `.menu` в DOM — проверять пункты
   меню стендом бесполезно, проверяйте эффект команды (`p.commandSetSort(...)`).
+- **`fileManager.renameFile` может открыть родной диалог «Обновить ссылки»** и
+  ждать ответа человека вечно — если в vault не включено «Автоматически
+  обновлять внутренние ссылки». В тестовом vault это лечится
+  `{"alwaysUpdateLinks": true}` в `.obsidian/app.json`; без него §15.9 виснет
+  (или, на непрогретом metadataCache, молча не чинит ссылки). Диалог — системный,
+  плагин к нему отношения не имеет.
+- **CDP-таймаут не убивает сценарий** — драйвер отваливается, а async-код
+  продолжает жить в странице «зомби»-прогоном: чистит пространство, открывает
+  модалки, которые никто не закроет. Поэтому `npm run e2e` теперь начинается с
+  перезагрузки окна (`scripts/e2e-reload.js`), ожидания в `mk` ограничены, а
+  модалки закрываются кликом по фону (`el.remove()` оставлял их промисы висеть).
 - **Окон бывает два:** рабочее `index.html` и стартовое `starter.html` со списком
   vault'ов. В стартовом нет ни `app`, ни плагина. `obsidian-drive.mjs` выбирает
   рабочее; если vault не открылся сам — `open "obsidian://open?path=…"`.
