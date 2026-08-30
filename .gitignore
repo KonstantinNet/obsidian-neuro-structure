@@ -1,0 +1,8 @@
+*.js.map
+.DS_Store
+.claude/settings.local.json
+coverage/
+main.js
+node_modules/
+test-vault-report/
+test-vault/
