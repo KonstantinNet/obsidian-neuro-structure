@@ -8,7 +8,7 @@
 import { TFile, TFolder, normalizePath, type TAbstractFile, type WorkspaceLeaf } from 'obsidian';
 import type NeuroStructurePlugin from '../main';
 import { SPACES_FILE } from '../model/spaces';
-import { dirname } from '../util/paths';
+import { dirname, isSelfOrInside } from '../util/paths';
 
 /** Вешается один раз, ПОСЛЕ первой сборки индекса. */
 export function registerVaultEvents(plugin: NeuroStructurePlugin): void {
@@ -22,9 +22,13 @@ export function registerVaultEvents(plugin: NeuroStructurePlugin): void {
   const touchAround = (...paths: string[]): void => {
     for (const path of paths) {
       if (!path) continue;
-      plugin.index.touch(path);
+      const covered = plugin.index.touch(path);
       const parent = dirname(path);
-      if (parent !== path) plugin.index.touch(parent);
+      if (parent === path) continue;
+      // Родителя не трогаем, если его уже пересобрал touch самого пути:
+      // каждое лишнее обращение — полный reloadEntries по всему vault.
+      if (covered !== null && isSelfOrInside(covered, parent)) continue;
+      plugin.index.touch(parent);
     }
     plugin.requestRender();
   };
@@ -51,9 +55,12 @@ export function registerVaultEvents(plugin: NeuroStructurePlugin): void {
        * reorder меняет числовые префиксы папок постоянно, и раньше на каждом
        * таком переносе украшения молча исчезали.
        */
-      void remapSidecar(oldPath, file.path);
+      remapSidecar(oldPath, file.path).catch((err) =>
+        console.error('[neuro-structure] не удалось перенести sidecar', err),
+      );
       plugin.invalidateFolderStats(oldPath);
       plugin.invalidateFolderStats(file.path);
+      plugin.canvasGuard.forget(oldPath);
       touchAround(oldPath, file.path);
       if (plugin.lock.suppressed) return;
       if (!plugin.index.inManagedRoot(file.path) && !plugin.index.inManagedRoot(oldPath)) return;
@@ -74,6 +81,7 @@ export function registerVaultEvents(plugin: NeuroStructurePlugin): void {
   plugin.registerEvent(
     v.on('delete', (file: TAbstractFile) => {
       plugin.invalidateFolderStats(file.path);
+      plugin.canvasGuard.forget(file.path);
       touchAround(file.path);
       if (plugin.lock.suppressed) return;
       void plugin.queue.run(() => plugin.guard.onDeleted(file));

@@ -422,8 +422,12 @@ export class HierarchyIndex {
   /**
    * Инкрементальный апдейт по vault-событию (§6):
    * пересобираем только затронутое поддерево, а не весь vault.
+   *
+   * Возвращает путь папки, поддерево которой было пересобрано (null — рескана
+   * узлов не было): вызывающий может не трогать родителя, если тот уже покрыт.
+   * Одно rename-событие раньше давало до шести полных `reloadEntries`.
    */
-  touch(path: string): void {
+  touch(path: string): string | null {
     const p = normalizePath(path);
     const space = this.spaceFor(p);
     if (!space || space.mode === 'off') {
@@ -438,7 +442,7 @@ export class HierarchyIndex {
        * У корня узла нет, ронять нечего.
        */
       if (p !== '') this.dropSubtreeByPathPrefix(p);
-      return;
+      return null;
     }
 
     this.reloadEntries();
@@ -449,11 +453,10 @@ export class HierarchyIndex {
       // узлов там не бывает, трогать нечего — но родителя пересобрать надо,
       // потому что папка могла только что превратиться в хранилище или обратно.
       const fallback = this.nearestKnownContainer(p, space);
-      if (fallback) this.rescanContainer(fallback, space);
-      else this.rescanSpace(space);
-      return;
+      if (fallback) return this.rescanContainer(fallback, space);
+      return this.rescanSpace(space);
     }
-    this.rescanContainer(container, space);
+    return this.rescanContainer(container, space);
   }
 
   /** Полный список путей перезагружаем целиком: это O(n) по памяти, без диска. */
@@ -512,34 +515,33 @@ export class HierarchyIndex {
     return null;
   }
 
-  private rescanSpace(space: SpaceConfig): void {
-    this.dropSubtreeByPathPrefix(normalizePath(space.path));
-    this.rootUids = this.rootUids.filter((u) => this.byUid.has(u));
-    this.scanContainer(normalizePath(space.path), null, 0, space);
+  /** Возвращает путь пересобранной папки — им отчитывается `touch`. */
+  private rescanSpace(space: SpaceConfig): string {
+    const spacePath = normalizePath(space.path);
+    // dropSubtreeByPathPrefix сам вычищает rootUids по каждому узлу.
+    this.dropSubtreeByPathPrefix(spacePath);
+    this.scanContainer(spacePath, null, 0, space);
+    return spacePath;
   }
 
-  private rescanContainer(folderPath: string, space: SpaceConfig): void {
+  private rescanContainer(folderPath: string, space: SpaceConfig): string {
     const spacePath = normalizePath(space.path);
-    if (folderPath === spacePath) {
-      this.rescanSpace(space);
-      return;
-    }
+    if (folderPath === spacePath) return this.rescanSpace(space);
     const indexPath = this.containerFile(folderPath);
     const existing = indexPath ? this.byFilePath(indexPath) : null;
     if (!existing) {
       // Контейнер новый (или перестал быть контейнером) — пересобираем его родителя.
       const parentDir = dirname(folderPath);
       const parentSpace = this.spaceFor(parentDir);
-      if (parentSpace) this.rescanContainer(parentDir, parentSpace);
-      else this.rescanSpace(space);
-      return;
+      if (parentSpace) return this.rescanContainer(parentDir, parentSpace);
+      return this.rescanSpace(space);
     }
     const parentUid = existing.parentUid;
     const depth = existing.depth;
     const order = existing.order;
     this.dropSubtreeByPathPrefix(folderPath);
     const node = this.scanContainer(folderPath, parentUid, depth, space, order);
-    if (!node) return;
+    if (!node) return folderPath;
 
     // `register` дописывает узел в конец списка детей, а до этого
     // `dropSubtreeByPathPrefix` его оттуда убрал — без пересортировки порядок
@@ -550,10 +552,11 @@ export class HierarchyIndex {
         if (!parent.childUids.includes(node.uid)) parent.childUids.push(node.uid);
         this.sortChildren(parent);
       }
-      return;
+      return folderPath;
     }
     if (!this.rootUids.includes(node.uid)) this.rootUids.push(node.uid);
     this.sortRoots();
+    return folderPath;
   }
 
   /**
@@ -610,11 +613,6 @@ export class HierarchyIndex {
     });
   }
 
-  /**
-   * Разбор контейнера. `folderPath` — папка-контейнер (для корня пространства это
-   * сама папка пространства: она виртуальный контейнер, узлом не является).
-   * Возвращает узел этой папки, если он есть.
-   */
   /**
    * Содержимое папки: узлы, обычные папки и вложения.
    *
@@ -748,6 +746,10 @@ export class HierarchyIndex {
     for (const entry of this.childEntries.get(folderPath) ?? []) {
       if (this.isHidden(entry.path)) continue;
       if (entry.isFolder) {
+        // Корень чужого пространства узлов ЭТОМУ пространству не даёт — иначе
+        // папка становилась прозрачной, и её свободные файлы затягивались в
+        // иерархию внешнего пространства (родня грабли №39).
+        if (this.config.spaces.some((sp) => normalizePath(sp.path) === entry.path)) continue;
         if (this.containerFile(entry.path) !== null || this.subtreeHasNodes(entry.path)) {
           found = true;
           break;
@@ -766,6 +768,11 @@ export class HierarchyIndex {
     return found;
   }
 
+  /**
+   * Разбор контейнера. `folderPath` — папка-контейнер (для корня пространства это
+   * сама папка пространства: она виртуальный контейнер, узлом не является).
+   * Возвращает узел этой папки, если он есть.
+   */
   private scanContainer(
     folderPath: string,
     parentUid: string | null,
@@ -926,7 +933,15 @@ export class HierarchyIndex {
     const declaredParent = fm?.['ns-parent'];
     if (typeof declaredParent === 'string' && declaredParent !== '') {
       const actual = parentUid;
-      if (actual && !isSyntheticUid(actual) && declaredParent !== actual) {
+      /*
+       * У корневого узла родителя нет вовсе: непустой ns-parent здесь — то же
+       * расхождение (узел вытащили в корень в обход плагина). Свои операции
+       * чисты: syncMirror удаляет ns-parent у корней, create его не пишет.
+       */
+      const mismatch = actual
+        ? !isSyntheticUid(actual) && declaredParent !== actual
+        : true;
+      if (mismatch) {
         pushViolation(node, {
           code: 'PARENT_MISMATCH',
           message: 'Поле ns-parent не совпадает с положением файла — файл двигали в обход плагина',

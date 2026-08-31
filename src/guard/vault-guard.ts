@@ -5,7 +5,7 @@
  * и Obsidian Sync меняют структуру в обход нашего UI. Obsidian не даёт pre-commit
  * хуков на файловые операции, поэтому guard ловит нарушение уже после факта.
  */
-import { Notice, type TAbstractFile } from 'obsidian';
+import { Notice, TFolder, type TAbstractFile } from 'obsidian';
 import type { HierarchyIndex } from '../model/index-store';
 import type { OpsContext } from '../ops/context';
 import { revertMove } from '../ops/move';
@@ -55,7 +55,10 @@ export class VaultGuard {
       return;
     }
     for (const verdict of verdicts) {
-      await this.react(verdict, mode, oldPath);
+      const outcome = await this.react(verdict, mode, oldPath, file instanceof TFolder);
+      // Откат вернул всё как было — остальные вердикты этого события устарели,
+      // вторая модалка про уже несуществующее состояние только путала бы.
+      if (outcome === 'reverted') break;
     }
     this.hooks.requestRender();
   }
@@ -65,7 +68,7 @@ export class VaultGuard {
     const mode = this.index.modeFor(file.path);
     if (mode !== 'off') {
       for (const verdict of this.inspect(file.path)) {
-        await this.react(verdict, mode, null);
+        await this.react(verdict, mode, null, file instanceof TFolder);
       }
     }
     this.hooks.requestRender();
@@ -160,25 +163,26 @@ export class VaultGuard {
     }
   }
 
-  /** §8.3 — реакция по режиму строгости. */
+  /** §8.3 — реакция по режиму строгости. `'reverted'` — состояние возвращено. */
   private async react(
     verdict: GuardVerdict,
     mode: 'soft' | 'strict' | 'hard' | 'off',
     oldPath: string | null,
-  ): Promise<void> {
+    movedFolder: boolean,
+  ): Promise<'reverted' | 'done'> {
     const text = describe(verdict.violation);
 
     if (mode === 'soft') {
       new Notice(`Neuro Structure — ${text}`, 6000);
       await this.hooks.journal(journalLine('detect', verdict, 'soft: только уведомление'));
-      return;
+      return 'done';
     }
 
     if (mode === 'hard') {
-      if (oldPath && (await this.tryRevert(verdict, oldPath))) return;
+      if (oldPath && (await this.tryRevert(verdict, oldPath, movedFolder))) return 'reverted';
       new Notice(`Neuro Structure — ${text}`, 6000);
       await this.hooks.journal(journalLine('detect', verdict, 'hard: откат невозможен'));
-      return;
+      return 'done';
     }
 
     // strict — спрашиваем.
@@ -189,29 +193,36 @@ export class VaultGuard {
       if (!oldPath) {
         new Notice('Откат невозможен: объект только что создан', 6000);
         await this.hooks.journal(journalLine('detect', verdict, 'откат невозможен: нет прежнего пути'));
-        return;
+        return 'done';
       }
-      if (await this.tryRevert(verdict, oldPath)) return;
+      if (await this.tryRevert(verdict, oldPath, movedFolder)) return 'reverted';
       new Notice('Откат невозможен: прежний путь занят', 6000);
-      return;
+      return 'done';
     }
     if (answer === 'fix') {
       await this.applyFix(verdict);
-      return;
+      return 'done';
     }
     if (answer === 'except') {
       const node = this.index.byFilePath(verdict.path);
       if (node) await this.hooks.addException(node.uid);
       await this.hooks.journal(journalLine('except', verdict, 'помечено исключением'));
-      return;
+      return 'done';
     }
     await this.hooks.journal(journalLine('ignore', verdict, 'пользователь оставил как есть'));
+    return 'done';
   }
 
-  private async tryRevert(verdict: GuardVerdict, oldPath: string): Promise<boolean> {
+  private async tryRevert(verdict: GuardVerdict, oldPath: string, movedFolder: boolean): Promise<boolean> {
     try {
       const node = this.index.byFilePath(normalizePath(verdict.path));
-      if (node?.folderPath) {
+      /*
+       * Ветку выбираем по тому, ЧТО переименовывалось (тип объекта из события),
+       * а не по текущему состоянию узла: переименование файла могло само
+       * сделать папку контейнером, и откат «как папки» пытался бы переименовать
+       * папку в путь внутри неё самой.
+       */
+      if (movedFolder && node?.folderPath) {
         /*
          * Узел-контейнер: событие rename принесло старый путь ПАПКИ, а вердикт —
          * путь файла-узла внутри неё. Откатывается папка, и только через

@@ -12,7 +12,7 @@ import type { CreateTarget } from '../main';
 import type { HNode, NodeKind } from '../model/types';
 import { NsError } from '../model/types';
 import { type CreateKind } from '../model/forms';
-import { DEMO_ROOT, demoExists, removeDemo, seedDemo } from '../ops/demo';
+import { DEMO_ROOT, demoExists, demoRoots, removeDemo, seedDemo } from '../ops/demo';
 import {
   childFileName,
   createChild,
@@ -46,7 +46,6 @@ export async function commandCreateHere(plugin: NeuroStructurePlugin): Promise<v
   if (node) return commandCreateIn(plugin, { type: 'node', uid: node.uid });
   return commandCreateIn(plugin, { type: 'folder', path: file ? dirname(file.path) : '' });
 }
-
 
 /**
  * Единая точка создания. Куда именно — решает `target`, а не догадка:
@@ -103,7 +102,13 @@ export async function commandCreateIn(plugin: NeuroStructurePlugin, target: Crea
   if (!answer) return;
 
   if (answer.what === 'folder') {
-    return createFolderUnder(plugin, parent, answer.title, answer.icon, answer.description, answer.label);
+    return createFolderUnder(plugin, parent, answer.title, {
+      icon: answer.icon,
+      description: answer.description,
+      label: answer.label,
+      titleColor: answer.titleColor,
+      labelOwn: answer.labelOwn,
+    });
   }
 
   await plugin.runOp(async () => {
@@ -275,7 +280,8 @@ export async function commandSeedDemo(plugin: NeuroStructurePlugin): Promise<voi
   await plugin.runOp(async () => {
     const report = await seedDemo(plugin.ops(), space);
     plugin.index.rebuild();
-    const root = plugin.index.roots().find((n) => n.title === DEMO_ROOT);
+    // Ищем в этом пространстве: демо в соседнем не должно перехватывать команду.
+    const root = demoRoots(plugin.ops(), space)[0];
     if (root) await refreshSubtreeChildrenBlocks(plugin.ops(), root);
     for (const view of plugin.views()) view.revealPath(report.root);
     new Notice(
@@ -364,7 +370,6 @@ export async function commandImport(plugin: NeuroStructurePlugin, target: Create
   }, 'Импорт завершён');
 }
 
-
 /**
  * §4.3 — обычная папка внутри узла: вложения, картинки, кодовый проект.
  * `_index.md` она не получает, поэтому узлом не становится.
@@ -374,24 +379,27 @@ export async function commandCreateFolder(plugin: NeuroStructurePlugin, parentUi
   if (!parent) return;
   const name = await prompt(plugin.app, 'Название папки', '', 'Создать');
   if (!name) return;
-  await createFolderUnder(plugin, parent, name);
+  await createFolderUnder(plugin, parent, name, {});
 }
 
-async function createFolderUnder(plugin: NeuroStructurePlugin, 
+async function createFolderUnder(
+  plugin: NeuroStructurePlugin,
   parent: HNode,
   name: string,
-  icon?: string,
-  description?: string,
-  label?: string,
+  // Полный набор украшений окна создания: терять выбранный цвет названия
+  // только потому, что папка создаётся под узлом, было бы обидно.
+  meta: { icon?: string; description?: string; label?: string; titleColor?: string; labelOwn?: boolean },
 ): Promise<void> {
   await plugin.runOp(async () => {
     // Папка обязана лежать внутри контейнера, значит лист сперва становится папкой (§7.1).
     const container = parent.folderPath ? parent : await promote(plugin.ops(), parent);
     if (!container.folderPath) throw new NsError('PROMOTE_FAILED', parent.path);
     return createStorageFolder(plugin.ops(), container.folderPath, name, {
-      icon: icon ?? null,
-      description: description ?? null,
-      label: label ?? null,
+      icon: meta.icon ?? null,
+      description: meta.description ?? null,
+      label: meta.label ?? null,
+      titleColor: meta.titleColor ?? null,
+      labelOwn: meta.labelOwn ? true : null,
     });
   }, `Создана папка «${name}»`);
 }
@@ -404,15 +412,20 @@ export async function commandCreateFolderAt(plugin: NeuroStructurePlugin, folder
 }
 
 /** Предпросмотр итогового пути — заменяет прежнюю подсказку про уровень схемы. */
-function previewPath(plugin: NeuroStructurePlugin, 
+function previewPath(
+  plugin: NeuroStructurePlugin,
   spacePath: string,
   parent: HNode | null,
   draft: { what: CreateKind; title: string },
 ): string {
   const space = plugin.index.spaceFor(parent ? parent.path : spacePath);
   const numberPrefix = space ? space.numberPrefix : plugin.settings.numberPrefix;
-  const siblings = parent ? plugin.index.children(parent.uid) : plugin.index.roots();
-  const order = nextOrder(siblings.filter((n) => !parent || n.parentUid === parent.uid));
+  // Для корня — только соседи ЭТОГО пространства, как в createRoot: иначе при
+  // нескольких пространствах предпросмотр показывал чужой номер.
+  const siblings = parent
+    ? plugin.index.children(parent.uid)
+    : plugin.index.roots().filter((r) => r.spacePath === normalizePath(spacePath));
+  const order = nextOrder(siblings);
   const base = parent ? (parent.folderPath ?? stripExtension(parent.path)) : normalizePath(spacePath);
 
   // Папка номера не получает: она не участвует в порядке узлов.
@@ -432,50 +445,50 @@ function pathTaken(plugin: NeuroStructurePlugin, path: string): boolean {
   return plugin.app.vault.getAbstractFileByPath(normalizePath(path)) !== null;
 }
 
-
 async function openNode(plugin: NeuroStructurePlugin, node: HNode | null): Promise<void> {
   if (!node) return;
   const file = plugin.app.vault.getFileByPath(node.path);
   if (file) await plugin.app.workspace.getLeaf(false).openFile(file);
 }
 
-
 /**
  * Что предложить в окне создания. `kind`, заданный пунктом меню, сужает
  * список до одного варианта; иначе решает схема уровня плюс папка.
  */
 function allowedForKind(
-kind: NodeKind | undefined,
-levelKinds: NodeKind[],
-canHaveChildren: boolean,
+  kind: NodeKind | undefined,
+  levelKinds: NodeKind[],
+  canHaveChildren: boolean,
 ): CreateKind[] {
-if (kind === 'canvas') return ['canvas'];
-if (kind === 'note') return canHaveChildren ? ['document', 'node'] : ['document'];
+  if (kind === 'canvas') return ['canvas'];
+  if (kind === 'note') return canHaveChildren ? ['document', 'node'] : ['document'];
 
-const out: CreateKind[] = ['document'];
-// «Узел» предлагаем только там, где схема разрешает следующий уровень:
-// обещать вложенность, которой не будет, хуже, чем не предлагать её вовсе.
-if (canHaveChildren) out.push('node');
-if (levelKinds.includes('canvas')) out.push('canvas');
-out.push('folder');
-return out;
+  const out: CreateKind[] = ['document'];
+  // «Узел» предлагаем только там, где схема разрешает следующий уровень:
+  // обещать вложенность, которой не будет, хуже, чем не предлагать её вовсе.
+  if (canHaveChildren) out.push('node');
+  if (levelKinds.includes('canvas')) out.push('canvas');
+  out.push('folder');
+  return out;
 }
 
 /** Ответ окна создания → спецификация узла для ops. */
 function toSpec(answer: CreateResult): NodeSpec {
-return {
-  // «Узел» — со своей папкой, «Документ» — лист. Единое правило на всех
-  // уровнях, включая верхний: раньше наверху документ молча становился папкой.
-  container: answer.what === 'node',
-  kind: answer.what === 'canvas' ? 'canvas' : 'note',
-  titleColor: answer.titleColor ?? null,
-  labelOwn: answer.labelOwn ? true : null,
-  title: answer.title,
-  form: answer.form,
-  icon: answer.icon ?? null,
-  description: answer.description ?? null,
-  label: answer.label ?? null,
-};
+  return {
+    // «Узел» — со своей папкой, «Документ» — лист. Единое правило на всех
+    // уровнях, включая верхний: раньше наверху документ молча становился папкой.
+    // Для ребёнка `container` игнорируется — там ту же роль играет promote в
+    // вызывающем потоке; поле честно описано в NodeSpec.
+    container: answer.what === 'node',
+    kind: answer.what === 'canvas' ? 'canvas' : 'note',
+    titleColor: answer.titleColor ?? null,
+    labelOwn: answer.labelOwn ? true : null,
+    title: answer.title,
+    form: answer.form,
+    icon: answer.icon ?? null,
+    description: answer.description ?? null,
+    label: answer.label ?? null,
+  };
 }
 
 function stripExtension(path: string): string {

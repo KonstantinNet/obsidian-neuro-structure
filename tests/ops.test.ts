@@ -600,6 +600,21 @@ describe('ревью — регрессии ops', () => {
     expect(h.ctx.meta.get('K/Папка/файл.md')?.icon).toBe('star');
   });
 
+it('узел → хранилище: файл-узел можно вернуть из корзины', async () => {
+    const h = harness();
+    h.app.seed('K/Книга/_index.md', '---\nns-uid: B\n---\n');
+    h.app.seed('K/Книга/заметка.md', 'текст');
+    h.reindex();
+
+    const moved = await convertNodeToStorage(h.ctx, h.index.get('B')!);
+    expect(moved.length).toBe(1);
+    expect(h.app.exists('K/Книга/_index.md')).toBe(false);
+
+    const { restoreItems } = await import('../src/ops/trash');
+    expect(await restoreItems(h.ctx, moved)).toBe(1);
+    expect(h.app.exists('K/Книга/_index.md')).toBe(true);
+  });
+
   it('от десяти детей префиксы выравниваются до трёх цифр', async () => {
     const h = harness();
     h.reindex();

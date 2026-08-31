@@ -61,9 +61,18 @@ function prefixWidth(orders: Iterable<number>): number {
  * переименовывает файлы/папки через `fileManager.renameFile` (чинит ссылки).
  */
 export async function applyOrder(ctx: OpsContext, parent: HNode, orderedUids: string[]): Promise<void> {
-  const orders = renumber(orderedUids);
   const space = ctx.index.spaceFor(parent.path);
-  const numberPrefix = space ? space.numberPrefix : ctx.settings.numberPrefix;
+  await writeOrders(ctx, orderedUids, space ? space.numberPrefix : ctx.settings.numberPrefix);
+  ctx.index.touch(parent.folderPath ?? parent.path);
+}
+
+/**
+ * Общий проход перестановки: `ns-order` для заметок, patch реестра для
+ * канвасов, переименование с префиксом. Один на applyOrder и applyRootOrder —
+ * пока тела жили порознь, фикс «patch вместо set» (грабля №43) попал в одно.
+ */
+async function writeOrders(ctx: OpsContext, orderedUids: string[], numberPrefix: boolean): Promise<void> {
+  const orders = renumber(orderedUids);
   const width = prefixWidth(orders.values());
 
   await ctx.lock.withSuppressed(async () => {
@@ -78,6 +87,8 @@ export async function applyOrder(ctx: OpsContext, parent: HNode, orderedUids: st
           fm['ns-order'] = order;
         });
       } else {
+        // `patch`, а не `set`: замена записи целиком стирала бы иконку,
+        // описание и метку канваса при каждой перестановке.
         ctx.meta.patch(node.path, { uid: ctx.meta.get(node.path)?.uid ?? node.uid, order });
       }
 
@@ -86,7 +97,6 @@ export async function applyOrder(ctx: OpsContext, parent: HNode, orderedUids: st
   });
 
   await ctx.persist();
-  ctx.index.touch(parent.folderPath ?? parent.path);
 }
 
 async function renameWithPrefix(ctx: OpsContext, node: HNode, order: number, width: number): Promise<void> {
@@ -143,8 +153,17 @@ export async function stripNumberPrefixes(ctx: OpsContext, spacePath?: string): 
     // Занято — оставляем как есть: терять чужой файл ради косметики нельзя.
     if (ctx.app.vault.getAbstractFileByPath(dest)) continue;
 
-    if (fresh.folderPath) await renameFolderNode(ctx, fresh.folderPath, dest);
-    else await ctx.app.fileManager.renameFile(getFile(ctx.app, fresh.path), dest);
+    if (fresh.folderPath) {
+      await renameFolderNode(ctx, fresh.folderPath, dest);
+    } else {
+      // Как и всюду: своё переименование — под подавлением, иначе guard
+      // получает пачку собственных rename-событий; подсказка uid едет за
+      // файлом, пока metadataCache не разобрал frontmatter по новому пути.
+      await ctx.lock.withSuppressed(() =>
+        ctx.app.fileManager.renameFile(getFile(ctx.app, fresh.path), dest),
+      );
+      ctx.index.moveUidHint(fresh.path, dest);
+    }
 
     /*
      * Пересобираем целиком, а не `touch`: переименование папки меняет пути
@@ -172,29 +191,7 @@ export async function nudge(ctx: OpsContext, node: HNode, delta: number): Promis
 }
 
 async function applyRootOrder(ctx: OpsContext, spacePath: string, orderedUids: string[]): Promise<void> {
-  const orders = renumber(orderedUids);
   const space = ctx.index.spaceFor(spacePath);
-  const numberPrefix = space ? space.numberPrefix : ctx.settings.numberPrefix;
-  const width = prefixWidth(orders.values());
-
-  await ctx.lock.withSuppressed(async () => {
-    for (const uid of orderedUids) {
-      const node = ctx.index.get(uid);
-      const order = orders.get(uid);
-      if (!node || order === undefined) continue;
-      if (node.kind === 'note') {
-        const file = getFile(ctx.app, node.path);
-        await ctx.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
-          fm['ns-order'] = order;
-        });
-      } else {
-        // `patch`, а не `set`: замена записи целиком стирала бы иконку,
-        // описание и метку корневого канваса при каждой перестановке.
-        ctx.meta.patch(node.path, { uid: ctx.meta.get(node.path)?.uid ?? node.uid, order });
-      }
-      if (numberPrefix) await renameWithPrefix(ctx, node, order, width);
-    }
-  });
-  await ctx.persist();
+  await writeOrders(ctx, orderedUids, space ? space.numberPrefix : ctx.settings.numberPrefix);
   ctx.index.touch(spacePath);
 }

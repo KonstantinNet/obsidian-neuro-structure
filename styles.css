@@ -733,10 +733,6 @@ body.ns-hide-properties .markdown-preview-view .frontmatter { display: none; }
 
 /* На узком экране оглавление уезжает наверх и сворачивается в полосу. */
 .is-mobile .ns-read,
-.ns-read-narrow {
-  grid-template-columns: 1fr;
-  grid-template-areas: 'header' 'toc' 'body' 'nav';
-}
 .is-mobile .ns-read-toc {
   max-height: 96px;
   border-right: none;

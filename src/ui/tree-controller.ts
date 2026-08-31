@@ -21,6 +21,7 @@ import {
 import { DEFAULT_SORT, ROOT_SCOPE, SORT_OPTIONS, isSortMode, sortItems, type SortMode } from '../model/sort';
 import { LABEL_COLORS, effectiveLabel, labelColor } from '../model/labels';
 import { basename, dirname, extname, isInside, joinPath, normalizePath, stem } from '../util/paths';
+import { isEditableTarget } from './dom';
 import type NeuroStructurePlugin from '../main';
 import type { CreateTarget } from '../main';
 
@@ -258,8 +259,11 @@ export class TreeController {
    */
   private addDeleteMenu(menu: Menu, path: string): void {
     const roots = this.markedRoots();
-    const batch = this.marked.has(path) && roots.length > 1;
-    const targets = batch ? roots : [path];
+    // Отметка узла хранится путём файла-контейнера, а меню открывают на папке.
+    const container = this.plugin.index.containerFile(path);
+    const markedHere = this.marked.has(path) || (container !== null && this.marked.has(container));
+    const batch = markedHere && roots.length > 1;
+    const targets = batch ? this.deleteTargets() : [path];
     menu.addSeparator();
     menu.addItem((i) =>
       i
@@ -364,6 +368,13 @@ export class TreeController {
       const rows = this.buildRows();
       for (const l of this.listeners) l(rows, this.activePath);
     }, 50);
+  }
+
+  /** Панель закрылась — отложенный рендер никому не нужен. */
+  dispose(): void {
+    if (this.renderTimer) window.clearTimeout(this.renderTimer);
+    this.renderTimer = null;
+    this.listeners.clear();
   }
 
   /** Немедленная перерисовка — для действий самого пользователя. */
@@ -761,6 +772,10 @@ export class TreeController {
     let dir = dirname(path);
     while (dir !== '') {
       this.marked.delete(dir);
+      // Предок-узел лежит в наборе файлом-контейнером, а не папкой — снять
+      // надо и его, иначе «папка выпала из выделения» не работало для узлов.
+      const container = this.plugin.index.containerFile(dir);
+      if (container) this.marked.delete(container);
       dir = dirname(dir);
     }
     this.marked.delete('');
@@ -822,7 +837,14 @@ export class TreeController {
    * Так же ведёт себя проводник — отдельной команды «удалить выделенное» там нет.
    */
   deleteTargets(): string[] {
-    if (this.marked.size > 0) return this.markedRoots();
+    /*
+     * Отметка узла живёт на его файле-контейнере (это путь видимой строки),
+     * а удалять надо папку целиком — иначе свёрнутая книга оставалась бы
+     * обезглавленной папкой с детьми.
+     */
+    if (this.marked.size > 0) {
+      return this.markedRoots().map((p) => this.plugin.index.byFilePath(p)?.folderPath ?? p);
+    }
     const current = this.selected;
     if (current.type === 'folder') return [current.path];
     if (current.type === 'node') {
@@ -843,9 +865,8 @@ export class TreeController {
    * мышь с Shift и Alt покрывает те же случаи и предсказуема.
    */
   handleKey(event: KeyboardEvent): void {
-    const target = event.target as HTMLElement | null;
     // В поле поиска и в датах Delete означает «стереть символ».
-    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+    if (isEditableTarget(event.target)) return;
 
     /*
      * На маке клавиша, подписанная «delete», шлёт `Backspace`: forward-delete

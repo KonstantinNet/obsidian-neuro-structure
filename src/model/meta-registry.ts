@@ -26,7 +26,23 @@ export type MetaPatch = {
   [K in keyof SidecarMeta]?: SidecarMeta[K] | null;
 };
 
-const FIELDS = ['uid', 'order', 'icon', 'description', 'label', 'titleColor', 'labelOwn', 'sort'] as const;
+/*
+ * Одна таблица «поле → валидатор» и для patch, и для разбора файла: пока списки
+ * жили порознь, новое поле SidecarMeta легко было забыть в одном из них — и оно
+ * молча терялось либо при патче, либо при загрузке.
+ */
+const FIELD_VALIDATORS = {
+  uid: (v: unknown) => (typeof v === 'string' && v !== '' ? v : undefined),
+  order: (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined),
+  icon: (v: unknown) => (typeof v === 'string' && v !== '' ? v : undefined),
+  description: (v: unknown) => (typeof v === 'string' && v !== '' ? v : undefined),
+  label: (v: unknown) => (typeof v === 'string' && v !== '' ? v : undefined),
+  titleColor: (v: unknown) => (typeof v === 'string' && v !== '' ? v : undefined),
+  labelOwn: (v: unknown) => (v === 'true' || v === true ? ('true' as const) : undefined),
+  sort: (v: unknown) => (typeof v === 'string' && v !== '' ? v : undefined),
+} satisfies Record<keyof SidecarMeta, (v: unknown) => unknown>;
+
+const FIELDS = Object.keys(FIELD_VALIDATORS) as (keyof SidecarMeta)[];
 
 export class MetaRegistry {
   private entries = new Map<string, SidecarMeta>();
@@ -195,15 +211,9 @@ export class MetaRegistry {
 
 function sanitize(value: Record<string, unknown>): SidecarMeta | null {
   const meta: SidecarMeta = {};
-  if (typeof value.uid === 'string' && value.uid !== '') meta.uid = value.uid;
-  if (typeof value.order === 'number' && Number.isFinite(value.order)) meta.order = value.order;
-  if (typeof value.icon === 'string' && value.icon !== '') meta.icon = value.icon;
-  if (typeof value.description === 'string' && value.description !== '') {
-    meta.description = value.description;
+  for (const field of FIELDS) {
+    const clean = FIELD_VALIDATORS[field](value[field]);
+    if (clean !== undefined) (meta as Record<string, unknown>)[field] = clean;
   }
-  if (typeof value.label === 'string' && value.label !== '') meta.label = value.label;
-  if (typeof value.titleColor === 'string' && value.titleColor !== '') meta.titleColor = value.titleColor;
-  if (value.labelOwn === 'true' || value.labelOwn === true) meta.labelOwn = 'true';
-  if (typeof value.sort === 'string' && value.sort !== '') meta.sort = value.sort;
   return Object.keys(meta).length === 0 ? null : meta;
 }

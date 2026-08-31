@@ -20,12 +20,15 @@ function formatScalar(value: FrontmatterValue): string {
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   /*
    * Помимо очевидных спецсимволов в начале: ` #` посреди значения начинает
-   * YAML-комментарий (обрезал бы описание молча), а `:` в конце ломает разбор
-   * всего блока — узел терял uid, и дети получали каскад PARENT_MISMATCH.
+   * YAML-комментарий (обрезал бы описание молча), `:` в конце ломает разбор
+   * всего блока (узел терял uid — каскад PARENT_MISMATCH), перевод строки рвёт
+   * блок так же. Числоподобное проверяем через Number(), а не регексом: `12e5`,
+   * `0x1A` и `.5` парсер YAML тоже прочтёт числом, и строка молча пропадёт.
    */
   const needsQuotes =
-    /^[\s>|&*!%@`'"[{#-]|[:#]\s|\s#|:$|\s$|^$/.test(value) ||
-    /^(true|false|null|~|\d+(\.\d+)?)$/i.test(value);
+    /^[\s>|&*!%@`'"[{#-]|[:#]\s|\s#|:$|\s$|^$|[\n\r]/.test(value) ||
+    /^(true|false|null|~)$/i.test(value) ||
+    !Number.isNaN(Number(value));
   return needsQuotes ? JSON.stringify(value) : value;
 }
 

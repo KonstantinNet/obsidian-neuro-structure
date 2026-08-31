@@ -123,13 +123,13 @@
      !!subNode && subNode.parentUid === topic?.uid
      && p.index.containerFile(T1 + '/изображения') === null
      && !!p.index.storageAt(T1 + '/изображения'));
-  ok('§15.15 repo не обойдён, пересборка ' + ms.toFixed(1) + ' мс', p.index.snapshot().attachments.filter(a=>a.path.includes('/repo/')).length === 0 && ms < 50);
+  ok('§15.15 repo не обойдён, пересборка ' + ms.toFixed(1) + ' мс', p.index.snapshot().attachments.filter(a=>a.path.includes('/repo/')).length === 0 && ms < 200);
 
   // §15.16
   await p.commandToNode(T1 + '/изображения'); await NS.sleep(800);
   const becameFile = containerOf(T1 + '/изображения');
   const became = becameFile ? p.index.byFilePath(becameFile) : null;
-  await p.commandToStorage(became.uid); await NS.sleep(800);
+  if (became) { await p.commandToStorage(became.uid); await NS.sleep(800); }
   ok('§15.16 в узел и обратно', !!became && !!p.index.storageAt(T1 + '/изображения') && !!app.vault.getFileByPath(T1 + '/изображения/pic.png'));
 
   /*

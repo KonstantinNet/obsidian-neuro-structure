@@ -5,6 +5,7 @@
  * нажатия «Импортировать», а не после. Глубину резки можно менять, и превью
  * пересобирается на лету.
  */
+import { pressable } from './color-strip';
 import { Modal, Notice, setIcon, type App } from 'obsidian';
 import { countNodes, previewLines, splitMarkdown, type ImportPlan } from '../model/import-md';
 
@@ -74,18 +75,11 @@ export class ImportModal extends Modal {
       cell.tabIndex = 0;
       cell.createDiv({ cls: 'ns-create-segment-head', text: option.label });
       cell.createDiv({ cls: 'ns-create-segment-hint', text: option.hint });
-      const choose = () => {
+      pressable(cell, () => {
         this.maxLevel = option.value;
         for (const c of cells) c.el.toggleClass('ns-create-segment-active', c.value === this.maxLevel);
         this.refresh();
-      };
-      cell.onclick = choose;
-      cell.onkeydown = (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          choose();
-        }
-      };
+      });
       cells.push({ value: option.value, el: cell });
     }
     for (const c of cells) c.el.toggleClass('ns-create-segment-active', c.value === this.maxLevel);

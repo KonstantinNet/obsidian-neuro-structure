@@ -8,17 +8,16 @@
 import { Notice, normalizePath } from 'obsidian';
 import type NeuroStructurePlugin from '../main';
 import type { CreateTarget } from '../main';
-import { NsError } from '../model/types';
 import { labelTitle } from '../model/labels';
 import { DEFAULT_SORT, isSortMode, sortLabel } from '../model/sort';
 import { CANVAS_ICON, DOC_FORMS, FOLDER_ICON, formIcon, type DocFormName } from '../model/forms';
 import { patchFile, patchFolder, patchNode } from '../ops/meta';
-import { renameFolderNode } from '../ops/container-name';
-import { basename, dirname, extname, isVaultRoot, joinPath, stem } from '../util/paths';
+import { basename, isVaultRoot, stem } from '../util/paths';
 import { choose, prompt } from '../ui/prompt-modal';
 import { defaultIconLabel, pickIcon } from '../ui/icon-picker';
 import { askProperties } from '../ui/properties-modal';
 import { formLabel } from '../ui/create-modal';
+import { renameNodeTo, renamePathTo } from './file-actions';
 
 /** Сменить иконку узла, не трогая ни его уровень, ни тип документа. */
 export async function commandChangeIcon(plugin: NeuroStructurePlugin, uid: string): Promise<void> {
@@ -89,12 +88,6 @@ export async function commandSetLabel(plugin: NeuroStructurePlugin, uid: string,
   );
 }
 
-/**
- * Порядок строк для одного уровня. `null` возвращает уровень к умолчанию.
- *
- * Сортировка хранится рядом с папкой и действует только на её прямое
- * содержимое: выбор в одном месте не должен перетряхивать всё дерево.
- */
 /**
  * Порядок строк.
  *
@@ -295,47 +288,3 @@ export async function commandFileProperties(plugin: NeuroStructurePlugin, path: 
   await pathProperties(plugin, path, false);
 }
 
-/** Переименование узла: папка и файл-узел идут вместе и в правильном порядке. */
-async function renameNodeTo(plugin: NeuroStructurePlugin, uid: string, next: string): Promise<void> {
-  const node = plugin.index.get(uid);
-  if (!node) return;
-  await plugin.runOp(async () => {
-    const parentDir = dirname(node.folderPath ?? node.path);
-    if (node.folderPath) {
-      const from = node.folderPath;
-      const container = await renameFolderNode(plugin.ops(), from, joinPath(parentDir, next));
-      plugin.rememberMove(`Переименование «${basename(from)}»`, from, joinPath(parentDir, next));
-      return plugin.index.byFilePath(container);
-    }
-    const target = plugin.app.vault.getFileByPath(node.path);
-    if (!target) throw new NsError('FILE_NOT_FOUND', node.path);
-    const dest = joinPath(parentDir, `${next}${node.kind === 'canvas' ? '.canvas' : '.md'}`);
-    // §15.9 — именно fileManager.renameFile: он чинит [[ссылки]] во всём vault.
-    await plugin.lock.withSuppressed(() => plugin.app.fileManager.renameFile(target, dest));
-    plugin.index.moveUidHint(node.path, dest);
-    plugin.index.touch(node.path);
-    plugin.index.touch(dest);
-    return plugin.index.byFilePath(dest);
-  }, '');
-}
-
-/** Переименование папки или обычного файла. */
-async function renamePathTo(plugin: NeuroStructurePlugin, path: string, next: string, isFolder: boolean): Promise<void> {
-  const item = plugin.app.vault.getAbstractFileByPath(normalizePath(path));
-  if (!item) return;
-  const ext = isFolder ? '' : extname(path);
-  const dest = joinPath(dirname(path), `${next}${ext}`);
-  if (plugin.app.vault.getAbstractFileByPath(dest)) {
-    new Notice(`«${next}» уже существует`, 4000);
-    return;
-  }
-  await plugin.runOp(async () => {
-    // Как и все свои записи — под подавлением: иначе guard принимает
-    // собственное переименование за чужое и гонит его через onMoved.
-    await plugin.lock.withSuppressed(() => plugin.app.fileManager.renameFile(item, dest));
-    plugin.rememberMove(`Переименование «${basename(path)}»`, normalizePath(path), normalizePath(dest));
-    plugin.index.touch(dirname(path));
-    plugin.index.touch(normalizePath(dest));
-    return dest;
-  }, '');
-}

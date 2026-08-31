@@ -1,8 +1,9 @@
 /**
- * §10.5 — управляемый блок оглавления `%% ns:children %%` в `_index.md`.
+ * §10.5 — управляемый блок оглавления `%% ns:children %%` в файле-узле.
  *
- * Даёт нативную навигацию и корректный граф Obsidian, не требуя ручной работы.
- * По умолчанию выключено: включать после того, как ядро стабилизировано.
+ * Даёт нативную навигацию и корректный граф Obsidian, не требуя ручной
+ * работы: иерархия выражена расположением файлов, а граф рисует только
+ * настоящие ссылки. Включён по умолчанию.
  */
 import type { TFile } from 'obsidian';
 import type { HNode } from '../model/types';
@@ -10,7 +11,7 @@ import { removeChildrenBlock, upsertChildrenBlock } from '../model/frontmatter';
 import { getFile, type OpsContext } from './context';
 
 export async function regenerateChildrenBlock(ctx: OpsContext, node: HNode): Promise<void> {
-  if (!node.folderPath) return; // блок живёт только в _index.md контейнера
+  if (!node.folderPath) return; // блок живёт только в файле-узле контейнера
   if (!node.path.endsWith('.md')) return;
 
   const children = ctx.index.children(node.uid);

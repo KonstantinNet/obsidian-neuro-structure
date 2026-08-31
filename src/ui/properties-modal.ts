@@ -64,7 +64,7 @@ class PropertiesModal extends Modal {
     modalEl.addClass('ns-props');
     contentEl.empty();
     contentEl.createEl('h3', { text: this.opts.title });
-    contentEl.createDiv({ cls: 'ns-create-location', text: this.opts.subtitle });
+    contentEl.createDiv({ cls: 'ns-create-hint', text: this.opts.subtitle });
 
     this.renderPreview(contentEl);
     if (this.value.name !== null) this.renderName(contentEl);

@@ -78,7 +78,15 @@ export interface NodeSpec {
   container?: boolean;
 }
 
-/** Имя файла с числовым префиксом либо без него, по настройке пространства. */
+/**
+ * Имя файла с числовым префиксом либо без него, по настройке пространства.
+ *
+ * Ширина префикса здесь всегда «по значению»: десятый ребёнок получит `100 X`
+ * при соседях `10…90`, и порядок на диске до ближайшей перестановки будет
+ * неточен. Это осознанный компромисс — выравнивание ширины требует
+ * переименовать всех соседей, чем и занимается reorder (`prefixWidth`);
+ * порядок в дереве при этом всегда честный, он живёт в `ns-order`.
+ */
 export function childFileName(title: string, order: number, numberPrefix: boolean): string {
   const clean = sanitizeFileName(title);
   return numberPrefix ? `${pad(order)} ${clean}` : clean;

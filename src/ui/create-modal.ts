@@ -25,7 +25,7 @@ import {
   type DocFormName,
 } from '../model/forms';
 import { defaultIconLabel, pickIcon } from './icon-picker';
-import { colorStrip, quickIconGrid, type ColorStripHandle, type IconGridHandle } from './color-strip';
+import { colorStrip, pressable, quickIconGrid, type ColorStripHandle, type IconGridHandle } from './color-strip';
 
 export interface CreateResult {
   what: CreateKind;
@@ -191,23 +191,15 @@ export class CreateModal extends Modal {
     const cells: { value: T; el: HTMLElement }[] = [];
     for (const option of options) {
       const cell = group.createDiv({ cls: 'ns-create-segment' });
-      cell.tabIndex = 0;
       const head = cell.createDiv({ cls: 'ns-create-segment-head' });
       setIcon(head.createSpan({ cls: 'ns-icon' }), option.icon);
       head.createSpan({ text: option.label });
       if (option.hint) cell.createDiv({ cls: 'ns-create-segment-hint', text: option.hint });
 
-      const choose = () => {
+      pressable(cell, () => {
         set(option.value);
         for (const c of cells) c.el.toggleClass('ns-create-segment-active', c.value === get());
-      };
-      cell.onclick = choose;
-      cell.onkeydown = (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          choose();
-        }
-      };
+      });
       cells.push({ value: option.value, el: cell });
     }
     for (const c of cells) c.el.toggleClass('ns-create-segment-active', c.value === get());

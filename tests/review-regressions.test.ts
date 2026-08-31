@@ -148,3 +148,73 @@ describe('pad — ширина префикса', () => {
     expect(pad(120, 3)).toBe('120');
   });
 });
+
+describe('второй круг — прозрачность и вложенные пространства', () => {
+  it('папка с вложенным пространством не становится прозрачной для внешнего', () => {
+    const vault = new FakeVault()
+      .file('Знания/Папка/чистый.md')
+      .file('Знания/Папка/Вложенное/Книга/_index.md', { 'ns-uid': 'NB', 'ns-order': 10 });
+    const index = new HierarchyIndex(
+      vault,
+      config([space('Знания'), space('Знания/Папка/Вложенное')]),
+    );
+    index.rebuild();
+
+    // Свободный файл не затянуло в иерархию внешнего пространства.
+    expect(index.byFilePath('Знания/Папка/чистый.md')).toBe(null);
+    expect(index.get('NB')?.spacePath).toBe('Знания/Папка/Вложенное');
+    const uids = index.roots().map((r) => r.uid);
+    expect(new Set(uids).size).toBe(uids.length);
+  });
+});
+
+describe('второй круг — зеркало ns-parent у корня', () => {
+  it('узел, вытащенный в корень пространства, получает PARENT_MISMATCH', () => {
+    const vault = new FakeVault().file('Знания/Сирота/_index.md', {
+      'ns-uid': 'ORPH',
+      'ns-parent': 'CH_OLD',
+    });
+    const index = new HierarchyIndex(vault, config([space('Знания')]));
+    index.rebuild();
+
+    expect(index.get('ORPH')?.violations.map((v) => v.code)).toContain('PARENT_MISMATCH');
+  });
+
+  it('честный корень без ns-parent нарушений не получает', () => {
+    const vault = new FakeVault().file('Знания/Книга/_index.md', { 'ns-uid': 'B' });
+    const index = new HierarchyIndex(vault, config([space('Знания')]));
+    index.rebuild();
+    expect(index.get('B')?.violations).toEqual([]);
+  });
+});
+
+describe('второй круг — formatScalar', () => {
+  it('перевод строки и числоподобные значения берутся в кавычки', () => {
+    expect(frontmatterBlock({ 'ns-description': 'первая\nвторая' })).toContain(
+      JSON.stringify('первая\nвторая'),
+    );
+    for (const v of ['12e5', '0x1A', '.5']) {
+      expect(frontmatterBlock({ 'ns-description': v })).toContain(`"${v}"`);
+    }
+    // Обычный текст по-прежнему без кавычек.
+    expect(frontmatterBlock({ 'ns-description': 'Глава 5' })).toContain(': Глава 5');
+  });
+});
+
+describe('второй круг — MetaRegistry.removeSubtree', () => {
+  it('удаляет сам путь и вложенные, не задевая похожие префиксы', async () => {
+    const { MetaRegistry } = await import('../src/model/meta-registry');
+    const reg = new MetaRegistry();
+    reg.set('A', { label: 'red' });
+    reg.set('A/x.md', { icon: 'star' });
+    reg.set('AB/x.md', { icon: 'code' });
+
+    reg.removeSubtree('A');
+
+    expect(reg.get('A')).toBe(null);
+    expect(reg.get('A/x.md')).toBe(null);
+    // «AB» — не внутри «A»: префикс сравнивается по сегментам, не по строке.
+    expect(reg.get('AB/x.md')?.icon).toBe('code');
+  });
+});
+

@@ -8,6 +8,7 @@ import { ItemView, Scope, type WorkspaceLeaf } from 'obsidian';
 import { mount, unmount } from 'svelte';
 import Tree from './Tree.svelte';
 import { TreeController } from './tree-controller';
+import { isEditableTarget } from './dom';
 import type NeuroStructurePlugin from '../main';
 
 export const VIEW_TYPE_NS = 'neuro-structure-tree';
@@ -39,10 +40,7 @@ export class HierarchyView extends ItemView {
        * фильтра. Там Backspace обязан стирать символ, а не открывать «Удалить?».
        * `true` = пропустить событие дальше, к обычной обработке.
        */
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
-        return true;
-      }
+      if (isEditableTarget(event.target)) return true;
       event.preventDefault();
       void this.controller.deleteMarked();
       return false;
@@ -93,6 +91,7 @@ export class HierarchyView extends ItemView {
       await unmount(this.component);
       this.component = null;
     }
+    this.controller.dispose();
     this.contentEl.removeClass('ns-tree');
     this.contentEl.empty();
   }

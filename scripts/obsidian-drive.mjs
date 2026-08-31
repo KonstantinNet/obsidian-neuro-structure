@@ -35,10 +35,10 @@ async function pageSocket() {
   const target = windows.find((x) => (x.title ?? '').includes(want));
   if (!target) {
     throw new Error(
-      `Нет окна Obsidian с vault «${want}». Открыто: ${windows.map((w) => w.title).join(' | ') || '—'}`,
+      `Нет окна Obsidian с vault «${want}». Открыто: ${windows.map((w) => w.title).join(' | ') || '—'} ` +
+        '(запущен ли Obsidian с --remote-debugging-port?)',
     );
   }
-  if (!target) throw new Error('Вкладка Obsidian не найдена — запущен ли он с --remote-debugging-port?');
   return target.webSocketDebuggerUrl;
 }
 

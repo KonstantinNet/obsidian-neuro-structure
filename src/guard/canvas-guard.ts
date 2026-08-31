@@ -36,7 +36,16 @@ export class CanvasGuard {
     private index: HierarchyIndex,
     private lock: MutationLock,
     private hooks: CanvasGuardHooks,
-  ) {}
+  ) {
+    // Один раз на весь жизненный цикл: регистрация в tryPatch копила бы
+    // колбэк на каждый цикл настройки live→off→live.
+    this.plugin.register(() => this.releasePatch());
+  }
+
+  /** Канвас переименовали или удалили — его дебаунсер больше не нужен. */
+  forget(path: string): void {
+    this.checks.delete(path);
+  }
 
   onModified(file: TFile): void {
     if (this.hooks.mode() === 'off') return;
@@ -54,6 +63,8 @@ export class CanvasGuard {
   /** §9.2 — tier 1. Возвращает число убранных из канваса ссылок. */
   async validateCanvas(file: TFile): Promise<number> {
     if (this.hooks.mode() === 'off') return 0;
+    // Дебаунс даёт окно в полсекунды — пространство могли успеть выключить.
+    if (this.hooks.spaceMode(file.path) === 'off') return 0;
 
     let removed: string[] = [];
     let malformed = false;
@@ -130,9 +141,8 @@ export class CanvasGuard {
         };
       },
     });
-    // `around` возвращает функцию отмены — Obsidian вызовет её на выгрузке плагина.
-    // Без этого патч переживёт отключение плагина.
-    this.plugin.register(() => this.releasePatch());
+    // `around` возвращает функцию отмены; releasePatch зарегистрирован в
+    // конструкторе — Obsidian вызовет его на выгрузке плагина.
     this.patched = true;
     return true;
   }

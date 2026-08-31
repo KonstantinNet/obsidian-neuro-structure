@@ -53,7 +53,7 @@
     controller.setDateRange(dateFrom, dateTo);
   }
   const ranges = DATE_RANGES;
-  const filtersActive = $derived(sinceDays !== null || activeTags.length > 0);
+  const filtersActive = $derived(sinceDays !== null || activeTags.length > 0 || dateFrom !== '' || dateTo !== '');
 
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   function onSearchInput() {
@@ -189,7 +189,12 @@
    * поэтому область считается диапазоном строк по глубине.
    */
   let dropRegion = $state<Set<string>>(new Set());
-  let selection = $derived(rows.length >= 0 ? controller.markedWithNested() : new Set<string>());
+  // `rows` в выражении нужен только как зависимость: пересчитать выделение
+  // при каждой перерисовке. Само значение всегда берётся из контроллера.
+  let selection = $derived.by(() => {
+    void rows;
+    return controller.markedWithNested();
+  });
   let dropFirst = $state<string | null>(null);
   let dropLast = $state<string | null>(null);
   /* Левый край области — отступ самой цели: как в проводнике, блок сужается
@@ -338,6 +343,9 @@
 
   /** Сброс в пустое место списка — «положить в корень», как в проводнике. */
   function onRootDragOver(event: DragEvent) {
+    // Событие уже принято строкой (preventDefault) и всплыло сюда — не наше:
+    // без проверки подсвечивался весь скроллер поверх области цели.
+    if (event.defaultPrevented) return;
     if (dragPath || !externalDrag(event)) return;
     if (controller.rootDropFolder() === null) return;
     event.preventDefault();
@@ -346,6 +354,12 @@
   }
 
   function onRootDrop(event: DragEvent) {
+    /*
+     * Drop по строке всплывает сюда уже обработанным, а `finishDrag()` к этому
+     * моменту обнулил dragPath — без проверки файлы из системы импортировались
+     * бы дважды, а внутренний drag ловил ложный «укажите пространство».
+     */
+    if (event.defaultPrevented) return;
     if (dragPath) return;
     event.preventDefault();
     const files = [...(event.dataTransfer?.files ?? [])];

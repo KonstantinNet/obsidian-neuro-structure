@@ -10,7 +10,7 @@ import { NsError } from '../model/types';
 import { basename, dirname, extname, joinPath, normalizePath, stem } from '../util/paths';
 import { ulid } from '../util/ulid';
 import { ensureFolder, exists, getFile, getFolder, indexPathOf, type OpsContext } from './context';
-import { trashItems } from './trash';
+import { trashItems, type TrashedItem } from './trash';
 
 /**
  * Лист становится контейнером: `A/B/Тема 2.md` → `A/B/Тема 2/_index.md`.
@@ -84,8 +84,18 @@ export async function demote(ctx: OpsContext, node: HNode): Promise<HNode> {
     const file = getFile(ctx.app, node.path);
     await ctx.app.fileManager.renameFile(file, target);
     const emptied = ctx.app.vault.getFolderByPath(node.folderPath!);
-    // Не trashFile: папка уже пуста, в корзине ей делать нечего.
-    if (emptied && emptied.children.length === 0) await ctx.app.vault.delete(emptied, true);
+    if (emptied && emptied.children.length === 0) {
+      /*
+       * vault не видит дот-файлы — прежде чем удалять «пустую» папку,
+       * спрашиваем диск: скрытая заметка внутри погибла бы молча.
+       * Не trashFile: по-настоящему пустой папке в корзине делать нечего.
+       */
+      const hidden = await ctx.app.vault.adapter
+        .list(emptied.path)
+        .then((l) => l.files.length + l.folders.length)
+        .catch(() => 0);
+      if (hidden === 0) await ctx.app.vault.delete(emptied, true);
+    }
   });
 
   ctx.index.moveUidHint(node.path, target);
@@ -176,16 +186,17 @@ async function forgetFolderUid(ctx: OpsContext, folderPath: string): Promise<voi
  * обратно, и `ns-parent` у детей останется верным. Без этого круг
  * «узел → папка → узел» каждый раз плодил ложное нарушение иерархии.
  */
-export async function convertNodeToStorage(ctx: OpsContext, node: HNode): Promise<void> {
+export async function convertNodeToStorage(ctx: OpsContext, node: HNode): Promise<TrashedItem[]> {
   if (!node.folderPath) throw new NsError('NOT_A_CONTAINER', node.path);
   const folder = normalizePath(node.folderPath);
 
   ctx.meta.patch(folder, { uid: node.uid });
   await ctx.persist();
 
-  // §8.3 распространяется и на нас: файл-узел уезжает в нашу корзину,
-  // откуда его вернёт «Отменить последнее действие», а не в системную.
+  // §8.3 распространяется и на нас: файл-узел уезжает в нашу корзину.
+  // Записи возвращаются вызывающему — из них собирается «Отменить действие».
   const file = getFile(ctx.app, node.path);
-  await trashItems(ctx, [file]);
+  const moved = await trashItems(ctx, [file]);
   ctx.index.touch(folder);
+  return moved;
 }

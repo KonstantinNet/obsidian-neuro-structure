@@ -13,11 +13,11 @@ import { restoreItems, trashItems } from '../ops/trash';
 import { noteBody } from '../ops/create';
 import { convertFolderToNode, convertNodeToStorage } from '../ops/promote';
 import { syncMirror } from '../ops/move';
-import { nudge } from '../ops/reorder';
+import { nextOrder, nudge } from '../ops/reorder';
 import { renameFolderNode } from '../ops/container-name';
 import { uniquePath } from '../ops/context';
 import { choose, confirmAction, prompt } from '../ui/prompt-modal';
-import { basename, dirname, isInside, joinPath, plural, sanitizeFileName, stem } from '../util/paths';
+import { basename, dirname, extname, isInside, joinPath, plural, sanitizeFileName, stem } from '../util/paths';
 
 /**
  * Перенос файла или папки без правил иерархии — «как в проводнике».
@@ -48,7 +48,6 @@ export async function movePlain(plugin: NeuroStructurePlugin, sourcePath: string
     return false;
   }
 }
-
 
 /**
  * Удаление одного объекта или пачки — как в проводнике Obsidian.
@@ -161,12 +160,23 @@ export function rememberMove(plugin: NeuroStructurePlugin, label: string, from: 
   });
 }
 
-
-export async function commandRename(plugin: NeuroStructurePlugin, uid: string): Promise<void> {
+/**
+ * Переименование узла: папка и файл-узел идут вместе и в правильном порядке.
+ * Единая точка для меню «Переименовать» и окна свойств — пока копии жили
+ * порознь, отмена и санация имени были то там, то тут.
+ */
+export async function renameNodeTo(
+  plugin: NeuroStructurePlugin,
+  uid: string,
+  rawNext: string,
+  successMessage = '',
+): Promise<void> {
   const node = plugin.index.get(uid);
   if (!node) return;
+  // Пути создания имена санируют — переименование не должно быть лазейкой
+  // для `/` и `#` в имени.
+  const next = sanitizeFileName(rawNext);
   const currentName = node.folderPath ? basename(node.folderPath) : stem(node.path);
-  const next = await prompt(plugin.app, 'Новое имя', currentName, 'Переименовать');
   if (!next || next === currentName) return;
 
   await plugin.runOp(async () => {
@@ -175,7 +185,10 @@ export async function commandRename(plugin: NeuroStructurePlugin, uid: string): 
     if (node.folderPath) {
       // Папка и файл-узел внутри переименовываются вместе: сперва файл,
       // иначе папка на миг перестаёт быть контейнером.
-      const container = await renameFolderNode(plugin.ops(), node.folderPath, joinPath(parentDir, next));
+      const from = node.folderPath;
+      const dest = joinPath(parentDir, next);
+      const container = await renameFolderNode(plugin.ops(), from, dest);
+      rememberMove(plugin, `Переименование «${basename(from)}»`, from, dest);
       return plugin.index.byFilePath(container);
     }
 
@@ -184,11 +197,48 @@ export async function commandRename(plugin: NeuroStructurePlugin, uid: string): 
     const dest = joinPath(parentDir, `${next}${node.kind === 'canvas' ? '.canvas' : '.md'}`);
     // §15.9 — именно fileManager.renameFile: он чинит [[ссылки]] во всём vault.
     await plugin.lock.withSuppressed(() => plugin.app.fileManager.renameFile(target, dest));
+    rememberMove(plugin, `Переименование «${basename(node.path)}»`, node.path, dest);
     plugin.index.moveUidHint(node.path, dest);
     plugin.index.touch(node.path);
     plugin.index.touch(dest);
     return plugin.index.byFilePath(dest);
-  }, `Переименовано в «${next}»`);
+  }, successMessage);
+}
+
+/** Переименование папки или обычного файла — всё, у чего нет файла-узла. */
+export async function renamePathTo(
+  plugin: NeuroStructurePlugin,
+  path: string,
+  rawNext: string,
+  isFolder: boolean,
+): Promise<void> {
+  const item = plugin.app.vault.getAbstractFileByPath(normalizePath(path));
+  if (!item) return;
+  const next = sanitizeFileName(rawNext);
+  const ext = isFolder ? '' : extname(path);
+  const dest = joinPath(dirname(path), `${next}${ext}`);
+  if (plugin.app.vault.getAbstractFileByPath(dest)) {
+    new Notice(`«${next}» уже существует`, 4000);
+    return;
+  }
+  await plugin.runOp(async () => {
+    // Как и все свои записи — под подавлением: иначе guard принимает
+    // собственное переименование за чужое и гонит его через onMoved.
+    await plugin.lock.withSuppressed(() => plugin.app.fileManager.renameFile(item, dest));
+    rememberMove(plugin, `Переименование «${basename(path)}»`, normalizePath(path), normalizePath(dest));
+    plugin.index.touch(dirname(path));
+    plugin.index.touch(normalizePath(dest));
+    return dest;
+  }, '');
+}
+
+export async function commandRename(plugin: NeuroStructurePlugin, uid: string): Promise<void> {
+  const node = plugin.index.get(uid);
+  if (!node) return;
+  const currentName = node.folderPath ? basename(node.folderPath) : stem(node.path);
+  const next = await prompt(plugin.app, 'Новое имя', currentName, 'Переименовать');
+  if (!next || next === currentName) return;
+  await renameNodeTo(plugin, uid, next, `Переименовано в «${sanitizeFileName(next)}»`);
 }
 
 export async function commandNudge(plugin: NeuroStructurePlugin, uid: string, delta: number): Promise<void> {
@@ -250,7 +300,10 @@ export async function commandToNode(plugin: NeuroStructurePlugin, folderPath: st
     // Родитель известен только после реиндексации — дописываем зеркало (§4.2).
     const node = plugin.index.byFilePath(created);
     if (!node) throw new NsError('CONVERT_FAILED', folderPath);
-    if (node.parentUid) await syncMirror(plugin.ops(), node.path, node.parentUid, node.order);
+    // Порядок — в конец соседей: жёсткая «десятка» из buildBody ставила бы
+    // свежепревращённую папку поверх первого узла уровня.
+    const order = nextOrder(plugin.index.siblings(node.uid));
+    await syncMirror(plugin.ops(), node.path, node.parentUid, order);
     await repairChildMirrors(plugin, node.uid);
     return node;
   }, 'Папка превращена в узел');
@@ -271,13 +324,22 @@ async function repairChildMirrors(plugin: NeuroStructurePlugin, uid: string): Pr
   }
 }
 
-/** §4.3 — обратная операция. Детей не трогаем. */
+/** §4.3 — обратная операция. Детей не трогаем; файл-узел можно вернуть отменой. */
 export async function commandToStorage(plugin: NeuroStructurePlugin, uid: string): Promise<void> {
   const node = plugin.index.get(uid);
   if (!node) return;
-  await plugin.runOp(() => convertNodeToStorage(plugin.ops(), node), 'Узел превращён в хранилище');
+  await plugin.runOp(async () => {
+    const moved = await convertNodeToStorage(plugin.ops(), node);
+    if (moved.length > 0) {
+      plugin.undoStack.push(`Узел «${node.title}» → хранилище`, async () => {
+        await restoreItems(plugin.ops(), moved);
+        plugin.index.rebuild();
+        plugin.requestRender();
+      });
+    }
+    return moved;
+  }, 'Узел превращён в хранилище — можно отменить');
 }
-
 
 /**
  * Приём файлов, перетащенных из системы. Копируются как есть, включая
@@ -302,5 +364,4 @@ export async function importExternalFiles(plugin: NeuroStructurePlugin, files: F
   }
   return added;
 }
-
 

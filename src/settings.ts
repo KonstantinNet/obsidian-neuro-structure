@@ -130,13 +130,18 @@ export class NsSettingTab extends PluginSettingTab {
     }, 600);
   }
 
+  /** Дожать отложенное сохранение немедленно — зовётся и из onunload плагина. */
+  flushPending(): void {
+    if (this.saveTimer === null) return;
+    window.clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    void this.plugin.saveSettings();
+  }
+
   hide(): void {
     // Уходя из настроек, не теряем недописанное: дожимаем отложенное сохранение.
-    if (this.saveTimer !== null) {
-      window.clearTimeout(this.saveTimer);
-      this.saveTimer = null;
-      void this.plugin.saveSettings();
-    }
+    this.flushPending();
+    super.hide();
   }
 
   display(): void {
@@ -244,7 +249,11 @@ export class NsSettingTab extends PluginSettingTab {
         t.setValue(JSON.stringify(s.schema, null, 2)).onChange(async (value) => {
           try {
             const parsed = JSON.parse(value) as LevelDef[];
-            if (!Array.isArray(parsed) || parsed.length === 0) return;
+            if (!Array.isArray(parsed) || parsed.length === 0) {
+              // «Валидный JSON, но не схема» — такая же ошибка, как битый JSON.
+              t.inputEl.addClass('ns-invalid');
+              return;
+            }
             s.schema = parsed;
             t.inputEl.removeClass('ns-invalid');
             this.saveSoon();

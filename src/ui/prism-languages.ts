@@ -34,11 +34,17 @@ import 'prismjs/components/prism-docker';
 import 'prismjs/components/prism-makefile';
 
 /*
- * Глобальный `Prism` был нужен только компонентам грамматик выше — убираем,
- * чтобы не висеть в globalThis после выгрузки плагина и не конфликтовать
- * с чужим Prism (другой плагин, своя версия).
+ * Глобальный `Prism` был нужен только компонентам грамматик выше. Возвращаем
+ * то, что лежало в глобале до нас (Prism самого Obsidian, если он успел
+ * загрузиться), — просто удалить значило бы погасить подсветку код-блоков в
+ * чужих заметках до перезапуска. Не было ничего — глобал очищается.
  */
-delete (globalThis as { Prism?: unknown }).Prism;
+{
+  const g = globalThis as { Prism?: unknown; __nsPrismBackup?: unknown };
+  if (g.__nsPrismBackup !== undefined) g.Prism = g.__nsPrismBackup;
+  else delete g.Prism;
+  delete g.__nsPrismBackup;
+}
 
 export default Prism;
 

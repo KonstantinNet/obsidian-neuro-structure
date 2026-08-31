@@ -97,6 +97,7 @@ export default class NeuroStructurePlugin extends Plugin {
   canvasGuard!: CanvasGuard;
   private guardsRegistered = false;
   private newNoteIntercepted = false;
+  private settingTab: NsSettingTab | null = null;
   private spacesProblems: string[] = [];
 
   async onload(): Promise<void> {
@@ -121,7 +122,8 @@ export default class NeuroStructurePlugin extends Plugin {
     this.registerView(VIEW_TYPE_READ, (leaf) => new ReadView(leaf, this));
     this.registerCodeViewer();
     this.addRibbonIcon('list-tree', 'Иерархия', () => void this.activateView());
-    this.addSettingTab(new NsSettingTab(this.app, this));
+    this.settingTab = new NsSettingTab(this.app, this);
+    this.addSettingTab(this.settingTab);
     registerCommands(this);
     this.applyNativeExplorerVisibility();
     this.applyPropertiesVisibility();
@@ -140,6 +142,9 @@ export default class NeuroStructurePlugin extends Plugin {
 
   onunload(): void {
     if (this.readerRefreshTimer !== null) window.clearTimeout(this.readerRefreshTimer);
+    // Отложенное сохранение настроек (textarea в открытой вкладке) — дожать,
+    // иначе Cmd+Q сразу после правки её потеряет.
+    this.settingTab?.flushPending();
     // Дебаунс мог не успеть сработать — дописываем реестр немедленно, иначе
     // выключение плагина сразу после правки метки её потеряет.
     void this.flushMeta();
@@ -253,7 +258,7 @@ export default class NeuroStructurePlugin extends Plugin {
 
   async saveSettings(): Promise<void> {
     await this.saveData(this.settings);
-    this.index.setConfig(this.buildIndexConfig(this.index.getConfig().spaces));
+    // reloadSpaces сам передаёт индексу свежий конфиг вместе с пространствами.
     await this.reloadSpaces();
     this.index.rebuild();
     this.requestRender();
@@ -367,9 +372,7 @@ export default class NeuroStructurePlugin extends Plugin {
     };
   }
 
-  // ────────────────────────────── guard ──────────────────────────────
-
-  // ─────────── события vault: обработчики живут в plugin/vault-events.ts ───────────
+  // ────────────────────────────── вью и перехваты ──────────────────────────────
 
   /**
    * Регистрация расширений под просмотр кода.
@@ -395,6 +398,11 @@ export default class NeuroStructurePlugin extends Plugin {
     }
   }
 
+  /** Стоит ли патч на «Создать новую заметку» — настройкам нужно знать честно. */
+  newNotePatched(): boolean {
+    return this.newNoteIntercepted;
+  }
+
   /**
    * Перехват родной «Создать новую заметку» (Cmd+N).
    *
@@ -403,11 +411,6 @@ export default class NeuroStructurePlugin extends Plugin {
    * через `around`: Obsidian снимет патч на выгрузке, и родное поведение
    * вернётся само. Настройка позволяет отключить перехват.
    */
-  /** Стоит ли патч на «Создать новую заметку» — настройкам нужно знать честно. */
-  newNotePatched(): boolean {
-    return this.newNoteIntercepted;
-  }
-
   private interceptNewNoteCommand(): void {
     if (!this.settings.interceptNewNote) return;
     // `app.commands` не описан в публичных типах, хотя есть всегда.
@@ -527,11 +530,7 @@ export default class NeuroStructurePlugin extends Plugin {
     return this.folderTimes.ctimeOf(path);
   }
 
-  /**
-   * Содержимое папки изменилось — её время устарело, как и у всех предков.
-   * Чистим только цепочку, а не весь кэш: иначе каждое создание файла заставляло
-   * бы перечитывать время у всех папок дерева.
-   */
+  /** Содержимое папки изменилось — кэш времени по цепочке предков устарел. */
   invalidateFolderStats(path: string): void {
     this.folderTimes.invalidate(path);
   }
@@ -620,21 +619,6 @@ export default class NeuroStructurePlugin extends Plugin {
   }
 
   // ────────────────────────────── вью ──────────────────────────────
-
-  /**
-   * Панель иерархии, если работа сейчас идёт в ней.
-   *
-   * Проверяем и активную вкладку, и фактический фокус: панель живёт в боковой
-   * колонке, и клик по строке не всегда делает её «активной вкладкой», зато
-   * фокус в ней остаётся.
-   */
-  focusedTree(): HierarchyView | null {
-    const active = this.app.workspace.getActiveViewOfType(HierarchyView);
-    if (active) return active;
-    const el = document.activeElement;
-    if (!el) return null;
-    return this.views().find((view) => view.containerEl.contains(el)) ?? null;
-  }
 
   views(): HierarchyView[] {
     return this.app.workspace

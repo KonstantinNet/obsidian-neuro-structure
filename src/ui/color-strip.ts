@@ -29,8 +29,8 @@ export const QUICK_ICONS = [
   'star',
 ];
 
-/** Клик и клавиатура (Enter/Space) — одинаково для всех ячеек-кнопок. */
-function pressable(el: HTMLElement, choose: () => void): void {
+/** Клик и клавиатура (Enter/Space) — одинаково для всех ячеек-кнопок окон. */
+export function pressable(el: HTMLElement, choose: () => void): void {
   el.tabIndex = 0;
   el.onclick = choose;
   el.onkeydown = (e) => {

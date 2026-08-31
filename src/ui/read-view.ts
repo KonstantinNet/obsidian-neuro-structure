@@ -44,6 +44,7 @@ export class ReadView extends ItemView {
   private sections: Section[] = [];
   private current = -1;
   private rendering = false;
+  private renderQueued = false;
   private scrollQueued = false;
   /** Гасит слежение за прокруткой, пока идёт программный переход. */
   private jumping = false;
@@ -147,7 +148,15 @@ export class ReadView extends ItemView {
   }
 
   private async render(): Promise<void> {
-    if (this.rendering) return;
+    /*
+     * Пересборка 200 секций легко длится дольше дебаунса файловых событий.
+     * Пришедший в это время refresh нельзя терять — читалка оставалась бы со
+     * старым содержимым до следующего события; запоминаем и перерисовываем ещё раз.
+     */
+    if (this.rendering) {
+      this.renderQueued = true;
+      return;
+    }
     this.rendering = true;
     // Пока перестраиваем DOM, слежение за прокруткой молчит: браузер по пути
     // выдаёт промежуточные позиции, и раздел «прыгал» бы на случайный.
@@ -187,6 +196,10 @@ export class ReadView extends ItemView {
       window.setTimeout(() => {
         this.jumping = false;
       }, 200);
+      if (this.renderQueued) {
+        this.renderQueued = false;
+        void this.render();
+      }
     }
   }
 

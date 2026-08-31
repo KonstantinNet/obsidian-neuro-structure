@@ -4,32 +4,6 @@ window.NS = {
   p: () => app.plugins.plugins['neuro-structure'],
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 
-  async cmd(id) {
-    app.commands.executeCommandById(id);
-    await window.NS.sleep(150);
-  },
-
-  // Ввести текст в PromptModal и подтвердить.
-  async prompt(text) {
-    await window.NS.sleep(200);
-    const input = document.querySelector('.modal-container .ns-prompt-input');
-    if (!input) throw new Error('PromptModal не найден');
-    input.value = text;
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    await window.NS.sleep(400);
-  },
-
-  // Выбрать вариант в ChoiceModal по подписи.
-  async choose(label) {
-    await window.NS.sleep(200);
-    const items = [...document.querySelectorAll('.modal-container .ns-choice-item')];
-    const item = items.find((el) => el.textContent.includes(label));
-    if (!item) throw new Error('ChoiceModal: нет варианта ' + label + ' (есть: ' + items.map(i=>i.textContent).join('|') + ')');
-    item.click();
-    await window.NS.sleep(300);
-  },
-
   hasModal() {
     return !!document.querySelector('.modal-container');
   },
@@ -40,7 +14,6 @@ window.NS = {
       indent: parseInt(el.style.paddingLeft, 10),
       level: Number(el.getAttribute('aria-level')),
       title: el.querySelector('.ns-title')?.textContent ?? '',
-      type: el.querySelector('.ns-type-label')?.textContent ?? '',
       expanded: el.getAttribute('aria-expanded'),
       violation: !!el.querySelector('.ns-violation'),
       hint: !!el.querySelector('.ns-hint'),
@@ -66,19 +39,6 @@ window.NS = {
     return app.vault.getAllLoadedFiles().map((f) => f.path).filter((p) => p !== '/').sort();
   },
 };
-window.NS.reset = async () => {
-  for (let i = 0; i < 6; i++) {
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    await window.NS.sleep(80);
-  }
-  const folder = app.vault.getFolderByPath('Знания');
-  if (folder) for (const child of [...folder.children]) await app.vault.delete(child, true);
-  await window.NS.sleep(400);
-  window.NS.p().rebuildIndex();
-  await window.NS.sleep(500);
-  return window.NS.files().filter((f) => f.startsWith('Знания'));
-};
-'reset ready';
 // Ожидание элемента вместо фиксированных пауз — модалки открываются неравномерно.
 window.NS.waitFor = async (selector, timeout = 5000) => {
   const started = Date.now();

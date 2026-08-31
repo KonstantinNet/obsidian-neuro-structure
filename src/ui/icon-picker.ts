@@ -6,6 +6,7 @@
  * стоят рядом и читаются по-разному. Поэтому уровень задаёт умолчание,
  * а пользователь его перекрывает.
  */
+import { pressable } from './color-strip';
 import { Modal, getIconIds, setIcon, type App } from 'obsidian';
 import { docForm, type CreateKind, type DocFormName } from '../model/forms';
 
@@ -76,14 +77,7 @@ export class IconPickerModal extends Modal {
     setIcon(resetIcon, this.defaultIcon);
     reset.createSpan({ text: `По умолчанию для ${this.defaultLabel}` });
     if (this.current === undefined) reset.addClass('ns-icon-cell-current');
-    const doReset = () => this.finish(null);
-    reset.onclick = doReset;
-    reset.onkeydown = (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        doReset();
-      }
-    };
+    pressable(reset, () => this.finish(null));
 
     this.countEl = contentEl.createDiv({ cls: 'ns-icon-count' });
     this.gridEl = contentEl.createDiv({ cls: 'ns-icon-grid' });
@@ -118,14 +112,7 @@ export class IconPickerModal extends Modal {
       const glyph = cell.createSpan({ cls: 'ns-icon-cell-glyph' });
       setIcon(glyph, id);
       if (id === this.current) cell.addClass('ns-icon-cell-current');
-      const choose = () => this.finish(id);
-      cell.onclick = choose;
-      cell.onkeydown = (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          choose();
-        }
-      };
+      pressable(cell, () => this.finish(id));
     }
   }
 
