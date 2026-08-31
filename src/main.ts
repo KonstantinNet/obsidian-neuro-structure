@@ -557,6 +557,15 @@ export default class NeuroStructurePlugin extends Plugin {
     return fileActions.commandRename(this, uid);
   }
 
+  /** Inline-переименование из дерева: узел — вместе с папкой-контейнером. */
+  renameNode(uid: string, name: string): Promise<void> {
+    return fileActions.renameNodeTo(this, uid, name);
+  }
+
+  renamePath(path: string, name: string, isFolder: boolean): Promise<void> {
+    return fileActions.renamePathTo(this, path, name, isFolder);
+  }
+
   commandNudge(uid: string, delta: number): Promise<void> {
     return fileActions.commandNudge(this, uid, delta);
   }

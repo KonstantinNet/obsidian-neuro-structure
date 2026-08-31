@@ -22,6 +22,7 @@ import { DEFAULT_SORT, ROOT_SCOPE, SORT_OPTIONS, isSortMode, sortItems, type Sor
 import { LABEL_COLORS, effectiveLabel, labelColor } from '../model/labels';
 import { basename, dirname, extname, isInside, joinPath, normalizePath, stem } from '../util/paths';
 import { isEditableTarget } from './dom';
+import { loadTreeState, saveTreeState } from '../plugin/local-state';
 import type NeuroStructurePlugin from '../main';
 import type { CreateTarget } from '../main';
 
@@ -127,7 +128,20 @@ export class TreeController {
   readonly virtualizeThreshold = Platform.isMobile ? 200 : 500;
 
   constructor(private plugin: NeuroStructurePlugin) {
-    this.expandedNodes = new Set(plugin.settings.expanded);
+    const stored = loadTreeState(plugin.app);
+    this.expandedNodes = new Set(stored.nodes);
+    this.expandedStorages = new Set(stored.storages);
+    /*
+     * Миграция из data.json: раскрытие раньше жило в настройках и уезжало в
+     * синхронизацию. Переносим один раз и вычищаем — поле остаётся только
+     * ради старых копий файла.
+     */
+    if (stored.nodes.length === 0 && plugin.settings.expanded.length > 0) {
+      this.expandedNodes = new Set(plugin.settings.expanded);
+      this.persistExpanded();
+      plugin.settings.expanded = [];
+      void plugin.persist();
+    }
   }
 
   // ────────────────────────── поиск и фильтры ──────────────────────────
@@ -675,6 +689,7 @@ export class TreeController {
     this.selected = { type: 'folder', path };
     if (this.expandedStorages.has(path)) this.expandedStorages.delete(path);
     else this.expandedStorages.add(path);
+    this.persistExpanded();
     this.renderNow();
   }
 
@@ -705,9 +720,11 @@ export class TreeController {
   }
 
   private persistExpanded(): void {
-    this.plugin.settings.expanded = [...this.expandedNodes];
-    // Именно лёгкое сохранение: раскрытие узлов не повод пересобирать индекс.
-    void this.plugin.persist();
+    // Локальное состояние устройства: не в data.json и не в синхронизацию.
+    saveTreeState(this.plugin.app, {
+      nodes: [...this.expandedNodes],
+      storages: [...this.expandedStorages],
+    });
   }
 
   // ─────────────────── множественный выбор и удаление ───────────────────
@@ -1213,8 +1230,60 @@ export class TreeController {
     }
   }
 
-  rename(uid: string): void {
-    void this.plugin.commandRename(uid);
+  // ─────────────────── inline-переименование ───────────────────
+
+  /**
+   * Переименование прямо в строке (F2 и пункт меню) — как в проводнике.
+   * Модалка `commandRename` остаётся программным путём (e2e, команды).
+   */
+  private renamingRow:
+    | { path: string; kind: 'node' | 'storage' | 'file'; uid?: string; initial: string }
+    | null = null;
+
+  renamingPath(): string | null {
+    return this.renamingRow?.path ?? null;
+  }
+
+  renameInitial(): string {
+    return this.renamingRow?.initial ?? '';
+  }
+
+  startRename(target: { type: 'node'; uid: string } | { type: 'storage' | 'file'; path: string }): void {
+    if (target.type === 'node') {
+      const node = this.plugin.index.get(target.uid);
+      if (!node) return;
+      // Имя с числовым префиксом, как на диске: скрытый префикс терялся бы
+      // при каждом подтверждении.
+      const initial = node.folderPath ? basename(node.folderPath) : stem(node.path);
+      this.renamingRow = { path: node.path, kind: 'node', uid: node.uid, initial };
+    } else if (target.type === 'storage') {
+      this.renamingRow = { path: target.path, kind: 'storage', initial: basename(target.path) };
+    } else {
+      this.renamingRow = { path: target.path, kind: 'file', initial: stem(target.path) };
+    }
+    this.renderNow();
+  }
+
+  cancelRename(): void {
+    if (!this.renamingRow) return;
+    this.renamingRow = null;
+    this.renderNow();
+  }
+
+  /**
+   * Коммит inline-переименования. Состояние снимается ДО операции: Enter
+   * влечёт blur того же поля, и без этого коммит стрелял бы дважды.
+   */
+  async commitRename(raw: string): Promise<void> {
+    const row = this.renamingRow;
+    if (!row) return;
+    this.renamingRow = null;
+    this.renderNow();
+
+    const next = raw.trim();
+    if (next === '' || next === row.initial) return;
+    if (row.kind === 'node' && row.uid) await this.plugin.renameNode(row.uid, next);
+    else await this.plugin.renamePath(row.path, next, row.kind === 'storage');
   }
 
   /** Подменю выбора метки — общее для узлов и папок. */
@@ -1320,7 +1389,7 @@ export class TreeController {
           i.setTitle('Тип документа…').setIcon('shapes').onClick(() => void this.plugin.commandChangeForm(node.uid)),
         );
       }
-      menu.addItem((i) => i.setTitle('Переименовать').setIcon('pencil').onClick(() => void this.plugin.commandRename(node.uid)));
+      menu.addItem((i) => i.setTitle('Переименовать').setIcon('pencil').onClick(() => this.startRename({ type: 'node', uid: node.uid })));
       menu.addItem((i) => i.setTitle('Переместить…').setIcon('folder-tree').onClick(() => this.plugin.openMoveModal(node)));
       menu.addItem((i) => i.setTitle('Выше').setIcon('arrow-up').onClick(() => void this.plugin.commandNudge(node.uid, -1)));
       menu.addItem((i) => i.setTitle('Ниже').setIcon('arrow-down').onClick(() => void this.plugin.commandNudge(node.uid, 1)));
@@ -1359,6 +1428,9 @@ export class TreeController {
         this.addLabelMenu(menu, row.label, (color) => void this.plugin.commandSetFolderLabel(row.path, color));
         this.addSortMenu(menu, row.path);
       }
+      menu.addItem((i) =>
+        i.setTitle('Переименовать').setIcon('pencil').onClick(() => this.startRename({ type: 'storage', path: row.path })),
+      );
       this.addDeleteMenu(menu, row.path);
       menu.addSeparator();
       menu.addItem((i) =>
@@ -1398,6 +1470,9 @@ export class TreeController {
           .onClick(() => void this.plugin.commandFileProperties(row.path)),
       );
       this.addLabelMenu(menu, row.label, (color) => void this.plugin.commandSetFileLabel(row.path, color));
+      menu.addItem((i) =>
+        i.setTitle('Переименовать').setIcon('pencil').onClick(() => this.startRename({ type: 'file', path: row.path })),
+      );
       this.addDeleteMenu(menu, row.path);
     }
 

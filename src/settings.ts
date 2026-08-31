@@ -73,7 +73,11 @@ export interface NsSettings {
   showHidden: boolean;
   /** Чем метка красит строку: точкой, названием или и тем и другим. */
   labelDisplay: 'dot' | 'title' | 'both';
-  /** Раскрытые узлы дерева — чтобы состояние переживало перезапуск. */
+  /**
+   * УСТАРЕЛО: раскрытие дерева переехало в vault-scoped localStorage
+   * (`plugin/local-state.ts`) — это состояние устройства, а не настройка.
+   * Поле осталось ради миграции старых data.json и всегда пусто.
+   */
   expanded: string[];
 }
 

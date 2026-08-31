@@ -1,0 +1,45 @@
+# CI: то же, что гоняется локально перед коммитом, — линт, типы, тесты, сборка.
+# Любая красная ступень блокирует merge; e2e-стенд сюда не входит сознательно:
+# ему нужен живой Obsidian (см. CLAUDE.md, «Живая проверка»).
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Установка зависимостей
+        run: npm ci
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: Типы (src и tests)
+        run: npm run typecheck
+
+      - name: Юнит-тесты
+        run: npm test
+
+      - name: Сборка + проверка мобильной совместимости (§11)
+        run: npm run build
+
+      # Собранный бандл — артефакт PR: удобно кинуть в vault и проверить руками.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: neuro-structure
+          path: |
+            main.js
+            manifest.json
+            styles.css
+          retention-days: 14

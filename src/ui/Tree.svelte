@@ -37,6 +37,8 @@
   let showZones = $state(false);
   let hiddenShown = $state(false);
   let sortScope = $state('в корне');
+  let renamingPath = $state<string | null>(null);
+  let renameInitial = $state('');
   let dateFrom = $state('');
   let dateTo = $state('');
   let fromEl: HTMLInputElement | null = $state(null);
@@ -91,6 +93,8 @@
       showZones = controller.showZones();
       hiddenShown = controller.hiddenShown();
       sortScope = controller.sortScopeLabel();
+      renamingPath = controller.renamingPath();
+      renameInitial = controller.renameInitial();
       virtualize = next.length > controller.virtualizeThreshold;
     });
     controller.requestRender();
@@ -166,9 +170,35 @@
       controller.toggleStorage(row.path);
     } else if (event.key === 'ArrowLeft' && row.type === 'storage' && row.expanded) {
       controller.toggleStorage(row.path);
-    } else if (event.key === 'F2' && row.type === 'node') {
+    } else if (event.key === 'F2') {
       event.preventDefault();
-      controller.rename(row.uid);
+      controller.startRename(
+        row.type === 'node' ? { type: 'node', uid: row.uid } : { type: row.type, path: row.path },
+      );
+    }
+  }
+
+  // ── Inline-переименование ──
+  // Контракт против двойного срабатывания: Enter коммитит и снимает состояние,
+  // последующий blur видит пустое состояние и становится no-op (см. контроллер).
+  function renameFocus(node: HTMLInputElement) {
+    window.setTimeout(() => {
+      // preventScroll: focus() в Electron делает неявный scroll-into-view.
+      node.focus({ preventScroll: true });
+      node.select();
+    }, 0);
+  }
+
+  function onRenameKey(event: KeyboardEvent) {
+    // Буквы не должны доходить до обработчиков строки и панели.
+    event.stopPropagation();
+    const input = event.currentTarget as HTMLInputElement;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      void controller.commitRename(input.value);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      controller.cancelRename();
     }
   }
 
@@ -563,7 +593,7 @@
         aria-level={row.depth + 1}
         aria-expanded={row.type === 'node' ? (row.hasChildren ? row.expanded : undefined) : row.type === 'storage' ? row.expanded : undefined}
         aria-selected={row.path === activePath}
-        draggable={true}
+        draggable={renamingPath !== row.path}
         onclick={(e) => handleClick(row, e)}
         onkeydown={(e) => handleKey(row, e)}
         oncontextmenu={(e) => onContext(row, e)}
@@ -595,7 +625,19 @@
         {/if}
 
         <span class="ns-type-icon" use:icon={row.icon}></span>
-        <span class="ns-title" title={row.tooltip}>{row.title}</span>
+        {#if renamingPath === row.path}
+          <input
+            class="ns-title ns-rename-input"
+            value={renameInitial}
+            use:renameFocus
+            onclick={(e) => e.stopPropagation()}
+            ondblclick={(e) => e.stopPropagation()}
+            onkeydown={onRenameKey}
+            onblur={(e) => void controller.commitRename((e.currentTarget as HTMLInputElement).value)}
+          />
+        {:else}
+          <span class="ns-title" title={row.tooltip}>{row.title}</span>
+        {/if}
 
         {#if row.match}
           <span class="ns-match">{row.match}</span>

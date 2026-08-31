@@ -53,7 +53,7 @@ export default tseslint.config(
     rules: { '@microsoft/sdl/no-inner-html': 'off' },
   },
   {
-    // Декларативный API настроек появился в Obsidian 1.13, наш minAppVersion — 1.7.2.
+    // Декларативный API настроек появился в Obsidian 1.13, наш minAppVersion — 1.8.7.
     files: ['src/settings.ts'],
     rules: {
       '@typescript-eslint/no-deprecated': 'off',

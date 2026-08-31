@@ -523,6 +523,17 @@ body.ns-hide-properties .markdown-preview-view .frontmatter { display: none; }
 .ns-read-title { cursor: pointer; }
 .ns-read-title:hover { color: var(--text-accent); }
 
+/* ── Inline-переименование строки ── */
+.ns-rename-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font: inherit;
+  padding: 0 4px;
+  border: 1px solid var(--interactive-accent);
+  border-radius: var(--radius-s);
+  background: var(--background-primary);
+}
+
 /* ── Просмотр кода ── */
 .ns-code { display: flex; flex-direction: column; height: 100%; padding: 0; overflow: hidden; }
 
